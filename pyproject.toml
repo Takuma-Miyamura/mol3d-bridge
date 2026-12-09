@@ -1,0 +1,71 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mol3d-bridge"
+dynamic = ["version"]
+description = "Chem3D-style 3D companion for ChemDraw and ReShiki: build molecules in 3D, minimize them (MMFF94, UFF, GFN2-xTB), copy them back as 2D or rotatable 3D drawings, write ORCA / Gaussian inputs. Desktop app, Python API and command line."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/*"]
+authors = [{ name = "Takuma Miyamura" }]
+requires-python = ">=3.9"
+keywords = ["chemistry", "molecular modeling", "MMFF94", "xtb", "ChemDraw", "ORCA", "Gaussian", "conformer", "StrainViz", "SLURM"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+]
+dependencies = [
+    "rdkit>=2025.9",
+    "numpy>=1.24",
+    # downloads (xtb, pysisyphus' Python) check certificates with the operating system, like pip
+    "truststore>=0.9; python_version >= '3.10'",
+    "certifi",
+    # StrainViz on the cluster: SSH + SFTP
+    "paramiko>=3.4",
+    # TDDFT / IR exports to Excel
+    "openpyxl>=3.0",
+    "pyte>=0.8.1",
+    # "Remember password" at the cluster login on macOS / Linux (Windows uses its own DPAPI encryption)
+    "keyring>=24; sys_platform != 'win32'",
+]
+
+[project.optional-dependencies]
+# the desktop window
+gui = [
+    "PySide6-Essentials>=6.6",
+    "pyobjc-framework-Cocoa; sys_platform == 'darwin'",
+]
+# building the installers
+build = [
+    "PySide6-Essentials>=6.6",
+    "pyobjc-framework-Cocoa; sys_platform == 'darwin'",
+    "pyinstaller>=6.6",
+    "pillow>=10",
+]
+
+[project.scripts]
+m3b = "mol3d_bridge.cli:main"
+
+[project.gui-scripts]
+mol3d-bridge = "mol3d_bridge.launcher:main"
+
+[project.urls]
+Source = "https://github.com/Takuma-Miyamura/mol3d-bridge"
+
+[tool.setuptools.dynamic]
+version = { attr = "mol3d_bridge.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+mol3d_bridge = ["resources/*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
