@@ -689,7 +689,8 @@ def open_result(main, r, mol):
 def open_output(main, path, keep_frame=False):
     """File ▸ Open of an ORCA / Gaussian output."""
     try:
-        r = qcout.load(path)
+        from . import busy
+        r = busy.run(main, path, lambda p: qcout.load(path))
         mol = mol_for(r)
     except Exception as ex:  # noqa: BLE001
         return main.error(f"Could not read {os.path.basename(path)}:\n{ex}")

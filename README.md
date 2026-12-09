@@ -10,6 +10,9 @@ rotatable 3D structure, or write ORCA / Gaussian input files.
 © 2026 Takuma Miyamura — MIT license (see `LICENSE`). Third-party components and their
 licenses: `THIRD_PARTY_NOTICES.md` and `licenses/`.
 
+> ChemDraw and Chem3D are trademarks of Revvity, Inc. Mol3D Bridge is an independent project and
+> is not affiliated with, sponsored or endorsed by Revvity. ReShiki is an independent open-source
+> project; Mol3D Bridge contains no ReShiki code.
 
 ## Quick installation (Windows)
 
@@ -169,6 +172,17 @@ Each build runs a self-test of the finished program (`"Mol3D Bridge" --selftest`
 packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
+
+## What's new in 1.15.5
+
+- **Never logs in again by itself**: when the cluster (or the VPN / sleep) closes the connection, the Cluster window
+  and the StrainViz window now show *logged out at HH:MM*, stop polling, and stay logged out – no new login, so no
+  Duo request without your click. Double-click the host (or Connect) to log in again.
+- **Help ▸ Cluster login history…** lists every login / logout of Mol3D Bridge with its time – compare it with the
+  times of Duo requests on your phone (a request at a time not listed there came from another program or PC).
+- **Big files without "Not responding"**: files over 50 MB (.molden.input, .fchk, .cube, outputs) are read in the
+  background with a progress window; over 300 MB it says that it can take a minute or two.
+- **Molden files read 3–4× faster** (216 MB test file: 7 s → 2 s), with identical orbitals (checked on 41 files).
 
 ## What's new in 1.15.4
 

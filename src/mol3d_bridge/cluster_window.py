@@ -6,6 +6,7 @@ import os
 import queue
 import re
 import threading
+import time
 
 from PySide6.QtCore import QObject, QStandardPaths, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QKeySequence, QShortcut
@@ -545,6 +546,15 @@ class ClusterWindow(QMainWindow):
             self.prep_tab.check()
             self.frag_tab._update()
 
+    def _lost(self):
+        """The cluster closed the connection: stay logged out (no automatic new login → no Duo request)."""
+        b, self.backend, self.proj = self.backend, None, None
+        C.audit(f"connection to {b.label} closed by the cluster or the network – staying logged out")
+        C.pool_release(b)
+        when = time.strftime("%H:%M")
+        self._set_connected(False, f"<span style='color:{ERR_C}'>● logged out</span> at {when} (connection "
+                                   "closed) – press Connect to log in again")
+
     def toggle_connect(self):
         if self.backend is not None:
             b, self.backend, self.proj = self.backend, None, None
@@ -736,6 +746,8 @@ class ClusterWindow(QMainWindow):
             (self.refresh_molecules, self.refresh_jobs, self.refresh_results)[i - 2]()
 
     def _tick(self):
+        if self.backend is not None and hasattr(self.backend, "transport") and not self.backend.alive():
+            return self._lost()
         if self.proj is None or self.w.pending:
             return
         active = any(self.proj.job_state(j)["state"] in C.ACTIVE for j in self.jobs)

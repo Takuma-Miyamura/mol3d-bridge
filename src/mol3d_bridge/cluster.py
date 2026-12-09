@@ -109,6 +109,8 @@ class SSHBackend:
         self.lock = threading.RLock()
         self._sftp = None
         self.key_data, self.passphrase = key_data, passphrase
+        self.closed_by_us = False
+        audit(f"login to {self.label} started ({_caller()})")
         sock = socket.create_connection((host, self.port), timeout=connect_timeout)
         t = paramiko.Transport(sock)
         t.banner_timeout = connect_timeout
@@ -118,10 +120,12 @@ class SSHBackend:
         try:
             self._check_host_key(t, known_hosts, confirm_host)
             self._authenticate(key_path)
-        except BaseException:
+        except BaseException as ex:
             t.close()
+            audit(f"login to {self.label} not completed: {type(ex).__name__}: {str(ex)[:120]}")
             raise
         t.set_keepalive(30)
+        audit(f"logged in to {self.label}")
 
     # ------------------------------------------------------------------ connection
     def _check_host_key(self, t, known_hosts, confirm_host):
@@ -317,6 +321,10 @@ class SSHBackend:
         return self.transport is not None and self.transport.is_active()
 
     def close(self):
+        if not self.closed_by_us:
+            audit(f"logged out of {self.label}" + ("" if self.transport.is_active() else
+                                                    " (the connection had already been closed by the cluster)"))
+        self.closed_by_us = True
         try:
             if self._sftp:
                 self._sftp.close()
@@ -391,6 +399,30 @@ class SSHBackend:
 # ======================================================================================
 # one login per cluster, shared by the windows (terminal / files / jobs / StrainViz) – one Duo push
 # ======================================================================================
+def audit(msg):
+    """Every login / logout goes to mol3d_bridge.log – to check when the app (and only the app) logged in."""
+    import logging
+    logging.getLogger("mol3d_bridge.login").info(msg)
+    try:                                   # own small file: Help ▸ Cluster login history
+        from PySide6.QtCore import QStandardPaths
+        d = QStandardPaths.writableLocation(QStandardPaths.AppDataLocation) or os.path.expanduser("~/.mol3d_bridge")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "cluster_logins.log"), "a", encoding="utf-8") as fh:
+            fh.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _caller():
+    """Which window started a login (for the log)."""
+    import traceback
+    for fr in reversed(traceback.extract_stack()[:-2]):
+        f = os.path.basename(fr.filename)
+        if f not in ("cluster.py", "threading.py") and "mol3d_bridge" in fr.filename:
+            return f"{f}:{fr.lineno} {fr.name}"
+    return "?"
+
+
 _POOL: dict = {}
 _POOL_LOCK = threading.Lock()
 

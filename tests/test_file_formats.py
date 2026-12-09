@@ -1,4 +1,6 @@
 """Structures from .wfn / .wfx / ORCA .hess / .mol2; helpful message for binary .chk / .gbw."""
+import os
+
 import numpy as np
 import pytest
 
@@ -71,3 +73,17 @@ def test_binary_help(tmp_path, name, hint):
     f.write_bytes(b"\x00\x01binary")
     with pytest.raises(ValueError, match=hint):
         core.load_file(str(f))
+
+
+def test_molden_fast_reader_progress_and_indented_headers(tmp_path):
+    from mol3d_bridge import readers
+    src = os.path.join(os.path.dirname(__file__), "data", "nci", "water_dimer.molden")
+    st, wf = readers.read_molden(src)
+    seen = []
+    st2, wf2 = readers.read_molden(src, progress=seen.append)
+    assert seen and max(seen) <= 1 and np.allclose(wf.mo_a, wf2.mo_a)
+    txt = open(src).read().replace("\n[", "\n  [")                  # indented [Section] lines
+    p = tmp_path / "indented.molden"
+    p.write_text(txt)
+    st3, wf3 = readers.read_molden(str(p))
+    assert np.allclose(wf.mo_a, wf3.mo_a) and np.allclose(wf.e_a, wf3.e_a)

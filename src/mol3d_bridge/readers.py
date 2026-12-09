@@ -374,28 +374,38 @@ MOLDEN_G_CART = [(4, 0, 0), (0, 4, 0), (0, 0, 4), (3, 1, 0), (3, 0, 1), (1, 3, 0
                  (0, 1, 3), (2, 2, 0), (2, 0, 2), (0, 2, 2), (2, 1, 1), (1, 2, 1), (1, 1, 2)]
 
 
-def read_molden(path, convention=None):
+def read_molden(path, convention=None, progress=None):
     """→ (Structure, Wavefunction or None).
     convention: None = detect; 'axis' (Molden: Cartesian functions normalized like x^l),
-    'individual' (each Cartesian function normalized), 'psi4old' (PSI4 ≤ 1.3.2), 'cfour'."""
+    'individual' (each Cartesian function normalized), 'psi4old' (PSI4 ≤ 1.3.2), 'cfour'.
+    progress: optional callable(fraction 0…1) – big files take a while."""
+    def tick(f):
+        if progress is not None:
+            progress(f)
+
     with open(path, encoding="utf-8", errors="replace") as fh:
-        lines = fh.read().splitlines()
-    sec, cur = {}, None
-    flags = set()
-    head = ""
-    for l in lines:
-        s = l.strip()
-        m = re.match(r"^\[([^\]]+)\](.*)$", s)
-        if m:
-            cur = m.group(1).strip().lower()
-            if cur in ("5d", "5d7f", "5d10f", "7f", "9g"):
-                flags.add(cur)
-            sec.setdefault(cur, [])
-            if cur == "atoms":
-                head = m.group(2).strip().lower()
-            continue
-        if cur:
-            sec[cur].append(l)
+        text = fh.read()
+    tick(0.25)
+    # sections by their [Header] lines (fast for files of hundreds of MB: no per-line regex)
+    sec, raw, flags, head = {}, {}, set(), ""
+    hdrs = _molden_headers(text)
+    if not any(h.group(1).strip().lower() == "atoms" for h in hdrs):      # indented [Headers]: slow way
+        hdrs = list(re.finditer(r"^[ \t]*\[([^\]\n]+)\]([^\n]*)$", text, re.M))
+    for k, m in enumerate(hdrs):
+        cur = m.group(1).strip().lower()
+        if cur in ("5d", "5d7f", "5d10f", "7f", "9g"):
+            flags.add(cur)
+        if cur == "atoms":
+            head = m.group(2).strip().lower()
+        end = hdrs[k + 1].start() if k + 1 < len(hdrs) else len(text)
+        body = text[m.end():end]
+        raw[cur] = body
+        if cur != "mo":
+            sec[cur] = body.split("\n")[1:] if body.startswith("\n") else body.split("\n")
+        else:
+            sec[cur] = True
+    lines = text[:400].splitlines()
+    del text
     title = " ".join(sec.get("title", [])).strip()
     if "atoms" not in sec:
         raise ValueError("No [Atoms] section.")
@@ -442,29 +452,8 @@ def read_molden(path, convention=None):
         i += 1 + n
     from .volume import nfunc
     nbf = sum(nfunc(s) for s in shells)
-    allmo, cur = [], None
-    for l in sec["mo"]:
-        s_ = l.strip()
-        if not s_:
-            continue
-        if "=" in s_:
-            if cur is None or cur["_c"]:                 # a new orbital starts with its first key
-                cur = {"c": np.zeros(nbf), "_c": False, "spin": "alpha"}
-                allmo.append(cur)
-            k, v = [x.strip() for x in s_.split("=", 1)]
-            k = k.lower()
-            if k == "ene":
-                cur["e"] = float(v.replace("D", "E"))
-            elif k == "spin":
-                cur["spin"] = v.lower()
-            elif k == "occup":
-                cur["occ"] = float(v.replace("D", "E"))
-            continue
-        p = s_.split()
-        k = int(p[0]) - 1
-        if cur is not None and 0 <= k < nbf:
-            cur["c"][k] = float(p[1].replace("D", "E"))
-            cur["_c"] = True
+    tick(0.35)
+    allmo = _molden_mos(raw["mo"], nbf, tick)
     alpha = [m for m in allmo if not m["spin"].startswith("b")]
     beta = [m for m in allmo if m["spin"].startswith("b")]
     if not alpha:
@@ -492,6 +481,97 @@ def read_molden(path, convention=None):
         wf = _detect_convention(path, wf, beta, any(s_.l >= 2 and not s_.pure for s_ in shells))
     st.notes.append(f"Molden conventions: {wf.molden_convention}" + (", ORCA" if orca else ""))
     return st, wf
+
+
+class _Hdr:
+    def __init__(self, a, b, name, rest):
+        self._a, self._b, self._g = a, b, (None, name, rest)
+
+    def start(self):
+        return self._a
+
+    def end(self):
+        return self._b
+
+    def group(self, i):
+        return self._g[i]
+
+
+def _molden_headers(text):
+    """[Section] lines of a Molden file (lines starting with '['), found with str.find (fast)."""
+    out, pos = [], 0
+    while True:
+        if pos == 0 and text.lstrip(" \t").startswith("["):
+            q = text.index("[")
+        else:
+            q = text.find("\n[", pos)
+            if q < 0:
+                break
+            q += 1
+        e = text.find("\n", q)
+        e = len(text) if e < 0 else e
+        line = text[q:e]
+        m = re.match(r"\[([^\]]+)\](.*)", line)
+        if m:
+            out.append(_Hdr(q, e, m.group(1), m.group(2)))
+        pos = e
+        if pos >= len(text):
+            break
+    return out
+
+
+def _mo_header_blocks(mo):
+    """[(start, end)] of the key = value lines before each orbital, found by the '=' signs (fast)."""
+    blocks, pos = [], 0
+    while True:
+        q = mo.find("=", pos)
+        if q < 0:
+            break
+        a = mo.rfind("\n", 0, q) + 1
+        b = mo.find("\n", q)
+        b = len(mo) if b < 0 else b + 1
+        if blocks and a <= blocks[-1][1] + 1 and not mo[blocks[-1][1]:a].strip():
+            blocks[-1][1] = b
+        else:
+            blocks.append([a, b])
+        pos = b
+    return blocks
+
+
+def _molden_mos(mo_text, nbf, tick=None):
+    """[MO] section → list of {c, e, spin, occ}. One numpy conversion per orbital (fast for big files)."""
+    out = []
+    blocks = _mo_header_blocks(mo_text)
+    n = len(blocks)
+    for k, (a0, a1) in enumerate(blocks):
+        cur = {"c": np.zeros(nbf), "spin": "alpha"}
+        for l in mo_text[a0:a1].splitlines():
+            if "=" not in l:
+                continue
+            key, v = [x.strip() for x in l.split("=", 1)]
+            key = key.lower()
+            try:
+                if key == "ene":
+                    cur["e"] = float(v.replace("D", "E"))
+                elif key == "spin":
+                    cur["spin"] = v.lower()
+                elif key == "occup":
+                    cur["occ"] = float(v.replace("D", "E"))
+            except ValueError:
+                pass
+        body = mo_text[a1:blocks[k + 1][0] if k + 1 < n else len(mo_text)]
+        if "D" in body or "d" in body:
+            body = body.replace("D", "E").replace("d", "e")
+        a = np.fromstring(body, sep=" ") if body.strip() else np.zeros(0)
+        if a.size >= 2:
+            a = a[:a.size // 2 * 2].reshape(-1, 2)
+            idx = a[:, 0].astype(int) - 1
+            ok = (idx >= 0) & (idx < nbf)
+            cur["c"][idx[ok]] = a[ok, 1]
+        out.append(cur)
+        if tick is not None and k % 200 == 0:
+            tick(0.35 + 0.6 * k / max(1, n))
+    return out
 
 
 _CART_FACTORS = {   # MO-coefficient factors relative to individually normalized functions

@@ -1434,15 +1434,46 @@ class Session(QWidget):
         self.n_term = 0
         self.new_terminal()
         QShortcut(QKeySequence("Ctrl+Shift+T"), self, activated=self.new_terminal)
+        self.lost = False
+        self.watch = QTimer(self)                    # notices when the cluster closes the connection
+        self.watch.timeout.connect(self._check_alive)
+        self.watch.start(15000)
+
+    def _check_alive(self):
+        """Connection gone (cluster timeout, VPN, sleep): stay logged out – never log in again by itself,
+        so no Duo request can come from Mol3D Bridge without you clicking."""
+        if self.lost or self.backend.alive():
+            return
+        self.lost = True
+        self.watch.stop()
+        try:
+            self.jobs.timer.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        when = time.strftime("%H:%M")
+        self.info.setText(f"<span style='color:{ERR_C}'>● logged out</span> at {when} – the connection was closed. "
+                          "Double-click the host to log in again.")
+        self.info.setToolTip("Mol3D Bridge never logs in again by itself (no Duo request without your click).")
+        C.audit(f"connection to {self.backend.label} closed by the cluster or the network – staying logged out")
+        C.pool_release(self.backend)
+        i = self.win.sessions.indexOf(self)
+        if i >= 0 and "logged out" not in self.win.sessions.tabText(i):
+            self.win.sessions.setTabText(i, self.win.sessions.tabText(i) + " (logged out)")
+        self.win.statusBar().showMessage(f"{self.backend.label}: logged out at {when} (connection closed). "
+                                         "Not logging in again automatically.", 0)
 
     def call(self, label, fn, ok=None, err=None):
         self.w.call(label, fn, ok, err or self._fail)
 
     def _fail(self, ex):
         if not self.backend.alive():
-            self.info.setText(f"<span style='color:{ERR_C}'>● connection lost</span> – reconnect from the list")
-            return QMessageBox.warning(self, "Connection", "The connection was lost (VPN, sleep or network change). "
-                                       "Double-click the host to log in again.")
+            first = not self.lost
+            self._check_alive()
+            if first:
+                QMessageBox.warning(self, "Connection", "The connection was closed (cluster time-out, VPN, sleep or "
+                                    "network change). You are logged out – Mol3D Bridge does not log in again by "
+                                    "itself.\n\nDouble-click the host to log in again.")
+            return
         QMessageBox.warning(self, "Cluster", str(ex))
 
     def status(self, text):
@@ -1649,12 +1680,14 @@ class RemoteWindow(QMainWindow):
         s.deleteLater()
 
     def session(self):
+        """The current logged-in session (a logged-out one does not count)."""
         s = self.sessions.currentWidget()
-        if isinstance(s, Session):
+        if isinstance(s, Session) and not s.lost:
             return s
         for i in range(self.sessions.count()):
-            if isinstance(self.sessions.widget(i), Session):
-                return self.sessions.widget(i)
+            w = self.sessions.widget(i)
+            if isinstance(w, Session) and not w.lost:
+                return w
         return None
 
     def _ask(self, title, prompt, secret, box):

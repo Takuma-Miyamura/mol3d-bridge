@@ -41,7 +41,7 @@ import traceback
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, QSettings, QStandardPaths, Qt, QThread, QTimer, Signal
 from PySide6.QtCore import QUrl
-from PySide6.QtGui import (QDesktopServices, QAction, QActionGroup, QBrush, QColor, QFont, QKeySequence,
+from PySide6.QtGui import (QTextCursor, QDesktopServices, QAction, QActionGroup, QBrush, QColor, QFont, QKeySequence,
                            QImage, QLinearGradient, QPainter, QPen, QPolygonF, QRadialGradient, QIcon, QPixmap)
 from PySide6.QtWidgets import (QApplication, QComboBox, QMenu, QToolButton, QDialog, QDialogButtonBox,
                                QFileDialog, QFormLayout, QHBoxLayout, QInputDialog, QLabel,
@@ -1612,6 +1612,8 @@ class Main(QMainWindow):
 
         hm = mb.addMenu("&Help")
         self.act("&How to use", self.help, QKeySequence.HelpContents, hm)
+        self.act("Cluster &login history…", self.login_history, None, hm,
+                 "Every login and logout of Mol3D Bridge with time – to compare with Duo requests on your phone")
         from . import guide as G
         gm = hm.addMenu("&Calculation guide (what, example, setup, references)")
         for key, g in G.GUIDE.items():
@@ -2784,7 +2786,8 @@ class Main(QMainWindow):
         from . import readers, qcout
         from .calc_panel import open_result
         try:
-            st, _ = readers.read(path)
+            from . import busy
+            st, _ = busy.run(self, path, lambda p: readers.read(path))
             xyz = st.xyz()
             m = core.mol_from_xyz(xyz, charge=st.charge)
             if m is None:
@@ -2966,6 +2969,34 @@ class Main(QMainWindow):
             self.error(str(ex))
 
     # ------------------------------------------------------------------ view
+    def login_history(self):
+        """When did Mol3D Bridge log in to the cluster? (Compare with the times of Duo requests.)"""
+        path = os.path.join(user_data_dir(), "cluster_logins.log")
+        rows = []
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                rows = [l.rstrip() for l in fh]
+        except OSError:
+            pass
+        text = "\n".join(rows[-300:]) or "No cluster login recorded yet."
+        d = QDialog(self)
+        d.setWindowTitle("Cluster login history")
+        d.resize(760, 460)
+        v = QVBoxLayout(d)
+        v.addWidget(QLabel("Every login of Mol3D Bridge is listed here with its time. Mol3D Bridge only logs in "
+                           "when you click (double-click a host / Connect) and never again by itself after the "
+                           "connection is closed.\nA Duo request at a time that is not listed here came from "
+                           "another program (e.g. Termius, MobaXterm, VS Code, WinSCP) or another computer."))
+        t = QPlainTextEdit(text)
+        t.setReadOnly(True)
+        t.setFont(QFont("Consolas" if sys.platform == "win32" else "Monospace", 9))
+        v.addWidget(t, 1)
+        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        bb.rejected.connect(d.reject)
+        v.addWidget(bb)
+        t.moveCursor(QTextCursor.MoveOperation.End)
+        d.exec()
+
     def forget_passwords(self):
         from . import passwords
         names = passwords.accounts()

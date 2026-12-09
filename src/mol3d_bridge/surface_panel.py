@@ -366,9 +366,9 @@ def mol_from_numbers(numbers, coords_bohr, charge=0):
 def open_volume(main, path):
     """File ▸ Open of a .cube / .cub / .fchk / .fch file."""
     try:
-        from . import readers
+        from . import busy, readers
         if readers.kind_of(path) == "molden":
-            st, wf = readers.read_molden(path)
+            st, wf = busy.run(main, path, lambda p: readers.read_molden(path, progress=p))
             mol = mol_from_numbers(wf.numbers if wf else [V.SYMBOLS.index(x) for x in st.symbols],
                                    (wf.coords if wf else st.frames[0] / V.BOHR), 0)
             if wf is None:
@@ -378,7 +378,7 @@ def open_volume(main, path):
             data = ("wf", wf)
         elif path.lower().endswith((".fchk", ".fch")):
             try:
-                wf = V.read_fchk(path)
+                wf = busy.run(main, path, lambda p: V.read_fchk(path))
             except ValueError as ex:                 # no basis / MOs: still show the geometry
                 sec = V._fchk_sections(path)
                 if "Atomic numbers" not in sec or "Current cartesian coordinates" not in sec:
@@ -392,7 +392,7 @@ def open_volume(main, path):
             mol = mol_from_numbers(wf.numbers, wf.coords, wf.charge)
             data = ("wf", wf)
         else:
-            vol = V.read_cube(path)
+            vol = busy.run(main, path, lambda p: V.read_cube(path))
             mol = mol_from_numbers(vol.numbers, vol.coords)
             data = ("vol", vol)
     except Exception as ex:  # noqa: BLE001
