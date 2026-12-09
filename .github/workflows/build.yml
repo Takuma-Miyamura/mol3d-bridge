@@ -1,0 +1,108 @@
+# Builds the installers on GitHub's machines for Windows, macOS (Apple Silicon + Intel) and Linux.
+# Push a tag like v1.0.0 to publish them as a GitHub Release; any push/PR just builds + tests.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.12", "3.13"]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Qt libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+      - name: Python API and m3b command (no GUI libraries)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install .
+          m3b "CC(C)[C@@H]1CC[C@@H](C)C[C@H]1O" -o menthol.xyz --orca menthol.inp
+          python -c "from mol3d_bridge import Molecule3D as M; m=M.from_smiles('C[C@H](N)C(=O)O'); m.minimize(); assert m.stereo_ok(); print(m)"
+      - name: Desktop app self-test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pip install ".[gui]"
+          python -m mol3d_bridge --selftest
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            xtb: "--with-xtb"
+          - os: macos-14        # Apple Silicon
+            xtb: ""
+          - os: macos-13        # Intel
+            xtb: ""
+          - os: ubuntu-22.04
+            xtb: "--with-xtb"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Linux libraries for Qt
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 \
+            libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0 libfontconfig1 libdbus-1-3
+
+      - name: Inno Setup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[build]"
+
+      - name: Build application and installer
+        run: python packaging/build.py ${{ matrix.xtb }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mol3DBridge-${{ matrix.os }}
+          path: |
+            dist/*.exe
+            dist/*.dmg
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
