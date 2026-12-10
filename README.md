@@ -169,6 +169,14 @@ packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
 
+## What's new in 1.15.11
+
+- **StrainViz ▸ Jobs ▸ Remove…** takes a finished (or cancelled / failed) job off the list and moves its files out
+  of your home folder into the scratch space: `/scratch/$USER/strainviz-removed-calculations/<date>_<molecule>_<job>/`
+  (same sub-folders as in the project, plus a README.txt). The dialog lists exactly what is moved. Folders that a
+  newer job of the same molecule still uses stay; the fragment .xyz files you prepared always stay, so you can
+  submit again. Running jobs must be cancelled first.
+
 ## What's new in 1.15.10
 
 - **StrainViz (ORCA): a fragment that runs out of memory is run again** – alone, with all cores, at the end of the

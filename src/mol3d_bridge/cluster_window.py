@@ -539,7 +539,8 @@ class ClusterWindow(QMainWindow):
         self.connect_btn.setText("Disconnect" if on else "Connect")
         self.conn_lbl.setText(text or ("<span style='color:%s'>● connected</span>" % OK_C if on
                                        else "<span style='color:gray'>● not connected</span>"))
-        for b in (self.b_upload, self.b_refresh_m, self.b_cancel, self.b_refresh_j, self.b_refresh_r, self.b_setup):
+        for b in (self.b_upload, self.b_refresh_m, self.b_cancel, self.b_refresh_j, self.b_refresh_r, self.b_setup,
+                  self.b_remove):
             b.setEnabled(on)
         self._mol_selected()
         if hasattr(self, "frag_tab"):
@@ -1025,7 +1026,11 @@ class ClusterWindow(QMainWindow):
         self.b_show.clicked.connect(self._job_result)
         self.b_refresh_j = QPushButton("Refresh")
         self.b_refresh_j.clicked.connect(lambda: self.refresh_jobs())
-        for b in (self.b_show, self.b_cancel, self.b_refresh_j):
+        self.b_remove = QPushButton("Remove…")
+        self.b_remove.setToolTip("Take the job off the list and move its files to the scratch space "
+                                 "(/scratch/$USER/strainviz-removed-calculations) – frees your home folder")
+        self.b_remove.clicked.connect(self.remove_job)
+        for b in (self.b_show, self.b_cancel, self.b_remove, self.b_refresh_j):
             row.addWidget(b)
         lv.addLayout(row)
         self.job_msgs = QLabel("")
@@ -1152,6 +1157,7 @@ class ClusterWindow(QMainWindow):
         on = self.proj is not None and j is not None
         state = self.proj.job_state(j)["state"] if on else ""
         self.b_cancel.setEnabled(on and state in C.ACTIVE)
+        self.b_remove.setEnabled(on and state not in C.ACTIVE)
         p = self._prog.get(j["id"]) if on else None
         self.b_show.setEnabled(bool(p and p["finished"]))
         self.b_show.setText("Use optimized structure  →  2 Fragments" if j and j.get("kind") == "opt"
@@ -1232,6 +1238,33 @@ class ClusterWindow(QMainWindow):
                                          "Calculations that are not finished are lost.") != QMessageBox.Yes:
             return
         self.call("Cancelling…", lambda: self.proj.cancel(j), lambda _: self.refresh_jobs())
+
+    def remove_job(self):
+        j = self._cur_job()
+        if not j or self.proj is None:
+            return
+        if self.proj.job_state(j).get("state") in C.ACTIVE:
+            return self.error(f"Job {j['id']} is still running – cancel it first.")
+        items, gdirs = self.proj.removal_plan(j)
+        rel = lambda p: p[len(self.proj.root.rstrip("/")) + 1:] if p.startswith(self.proj.root) else p  # noqa: E731
+        what = [rel(p) for p in items] + [rel(d) + "/  (Gaussian outputs – the fragment .xyz files stay)"
+                                          for d in gdirs]
+        text = (f"Remove job {j['id']} ({j['molecule']}) from the list?\n\nThese are moved to the scratch space\n"
+                f"  {C.Project.REMOVED}/…_{j['molecule']}_{j['id']}/\n\n" +
+                "\n".join("  • " + w for w in what) +
+                "\n\nThey no longer count against your home folder. Scratch is not backed up and may be cleaned "
+                "by the cluster after some time – copy anything you want to keep.")
+        if QMessageBox.question(self, "Remove calculation", text) != QMessageBox.Yes:
+            return
+
+        def ok(r):
+            dest, moved = r
+            self.statusBar().showMessage(f"Job {j['id']} removed – {len(moved)} item(s) moved to {dest}", 15000)
+            self.refresh_jobs()
+            if hasattr(self, "refresh_results"):
+                self.refresh_results()
+
+        self.call("Moving the files to scratch…", lambda: self.proj.remove_job(j), ok)
 
     def _job_result(self):
         j = self._cur_job()

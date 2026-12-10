@@ -6,7 +6,7 @@ Python API (no window needed):
     from mol3d_bridge import Molecule3D
     m = Molecule3D.from_smiles("CCO"); m.minimize("MMFF94"); m.save("ethanol.xyz")
 """
-__version__ = "1.15.10"
+__version__ = "1.15.11"
 __author__ = "Takuma Miyamura"
 APP_NAME = "Mol3D Bridge"
 APP_ID = "Mol3DBridge.Mol3DBridge"

@@ -1328,6 +1328,68 @@ class Project:
 
     newest_gaussian_output = newest_output
 
+    REMOVED = "/scratch/${USER}/strainviz-removed-calculations"
+
+    def removal_plan(self, job):
+        """Paths (in the project) that leave with this job. Folders another job still uses stay."""
+        jobs = [j for j in self.jobs() if j["id"] != job["id"]]
+        items = [job.get("log"), job.get("script")]
+        mol = job["molecule"]
+        if job.get("kind") == "opt":
+            d = posixpath.dirname(job["log"])
+            if not any(j.get("kind") == "opt" and posixpath.dirname(j.get("log", "")) == d for j in jobs):
+                items.append(d)
+        else:
+            res = self.p("output", job.get("result", mol))
+            if not any(j.get("kind") != "opt" and self.p("output", j.get("result", j["molecule"])) == res
+                       for j in jobs):
+                items.append(res)
+            if job.get("engine") == "ORCA":
+                w = job.get("work")
+                if w and not any(j.get("work") == w for j in jobs):
+                    items.append(w)
+        files = []
+        if job.get("kind") != "opt" and job.get("engine") != "ORCA" and not any(
+                j.get("kind") != "opt" and j.get("engine") != "ORCA" and j["molecule"] == mol for j in jobs):
+            files.append(self.p("input", mol))     # Gaussian outputs there; the fragment .xyz files stay
+        return [x for x in items if x], files
+
+    def remove_job(self, job):
+        """Move the job's files to /scratch/$USER/strainviz-removed-calculations/<date>_<molecule>_<job>/
+        (keeps your home folder small) and take the job off the list. Returns (folder, moved paths)."""
+        if self.job_state(job).get("state") in ACTIVE:
+            raise ClusterError(f"Job {job['id']} is still running – cancel it first.")
+        items, gauss_dirs = self.removal_plan(job)
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        q = shlex.quote
+        dest_rel = f"{stamp}_{job['molecule']}_{job['id']}"
+        script = [f'BASE="{self.REMOVED}"', 'mkdir -p "$BASE" || exit 3', f'DEST="$BASE"/{q(dest_rel)}',
+                  'mkdir -p "$DEST" || exit 3', f"cd {q(self.root)} || exit 4"]
+        for p in items:
+            rel = posixpath.relpath(p, self.root) if p.startswith(self.root.rstrip("/") + "/") else posixpath.basename(p)
+            script += [f'if [ -e {q(p)} ]; then mkdir -p "$DEST"/{q(posixpath.dirname(rel) or ".")} && '
+                       f'mv -f -- {q(p)} "$DEST"/{q(rel)} && echo MOVED {q(rel)}; fi']
+        for d in gauss_dirs:
+            rel = posixpath.relpath(d, self.root)
+            script += [f'if [ -d {q(d)} ]; then mkdir -p "$DEST"/{q(rel)}; '
+                       f'for f in {q(d)}/*; do [ -f "$f" ] || continue; case "$f" in *.xyz) ;; *) '
+                       f'mv -f -- "$f" "$DEST"/{q(rel)}/ && echo MOVED {q(rel)}/"$(basename "$f")";; esac; done; fi']
+        script += [f'printf "Removed with Mol3D Bridge on %s from %s\\n" "$(date)" {q(self.root)} > "$DEST/README.txt"',
+                   'echo "DEST $DEST"']
+        rc, out, err = self.b.run("\n".join(script))
+        if rc == 3:
+            raise ClusterError("Could not create the folder for removed calculations in the scratch space "
+                               f"({self.REMOVED}). Nothing was moved.")
+        if rc != 0:
+            raise ClusterError("Removing failed: " + (err or out).strip()[-300:])
+        dest = next((l[5:].strip() for l in out.splitlines() if l.startswith("DEST ")), "")
+        moved = [l[6:].strip() for l in out.splitlines() if l.startswith("MOVED ")]
+        self._save_jobs([j for j in self.jobs() if j["id"] != job["id"]])
+        self.state.pop(job["id"], None)
+        for p in items:
+            self._cache.pop(p, None)
+        return dest, moved
+
     def cancel(self, job):
         rc, out, err = self.b.run(f"scancel {shlex.quote(job['id'])}")
         if rc != 0:
