@@ -599,6 +599,14 @@ def job_script(root, mol, s):
     return "\n".join(lines) + "\n"
 
 
+def parallel_split(cores, n_frag, per_target=8):
+    """How many fragments run at the same time and with how many cores each. Fragments are small: ORCA gains
+    little beyond ~8 cores for them, so several fragments share the node instead of one using all cores."""
+    cores = max(1, int(cores))
+    k = max(1, min(n_frag, cores // per_target)) if n_frag else 1
+    return k, max(1, cores // k)
+
+
 def orca_job_script(root, mol, frags, s):
     """StrainViz with ORCA: the same two runs per fragment as StrainViz.bash, then Mol3D Bridge analyses."""
     q = shlex.quote
@@ -611,7 +619,10 @@ def orca_job_script(root, mol, frags, s):
         lines.append(f"#SBATCH --partition={s['partition']}")
     if s.get("account"):
         lines.append(f"#SBATCH --account={s['account']}")
+    k, per = parallel_split(int(s["cores"]), len(frags))
     lines += ["", f"# StrainViz with ORCA, written by Mol3D Bridge on {datetime.datetime.now():%Y-%m-%d %H:%M}",
+              f"# {len(frags)} fragments, {k} at a time with {per} cores each (small fragments scale badly on "
+              "many cores); each runs in node scratch, the outputs are written here",
               "type module >/dev/null 2>&1 || source /etc/profile.d/modules.sh 2>/dev/null", "module purge"]
     lines += [f"module load {q(m)}" for m in s.get("orca_module", "").split()]
     lines += ["unset OMP_NUM_THREADS OMP_THREAD_LIMIT OMP_DYNAMIC MKL_NUM_THREADS MKL_DYNAMIC",
@@ -620,22 +631,36 @@ def orca_job_script(root, mol, frags, s):
               '[ -x "$ORCA_EXE" ] || ORCA_EXE="$(command -v orca)"',
               '[ -x "$ORCA_EXE" ] || { echo "svui: orca not found – check the ORCA module"; exit 2; }',
               f'echo "svui: StrainViz (ORCA) job $SLURM_JOB_ID on $(hostname) – molecule {mol}, '
-              f'{s["orca_keywords"]}, {int(s["cores"])} cores, $ORCA_EXE"',
-              f"cd {q(work)} || exit 1",
+              f'{s["orca_keywords"]}, {int(s["cores"])} cores: {k} fragment(s) at a time × {per} cores, $ORCA_EXE"',
+              f"WORK={q(work)}",
+              'cd "$WORK" || exit 1',
+              f'SCR="{s.get("scratch") or "/scratch/${USER}/${SLURM_JOB_ID}"}"',
+              'mkdir -p "$SCR" 2>/dev/null || SCR="$WORK/.scratch_$SLURM_JOB_ID"',
               'ts() { date +"%Y-%m-%d %T"; }',
-              'echo "[$(ts)] Proton optimization files created."']
+              "run_fragment() {",
+              '  local f="$1" d="$SCR/$1"',
+              '  mkdir -p "$d" && cp -f "$WORK/${f}_protonopt.inp" "$WORK/$f.inp" "$d"/ && cd "$d" || '
+              '{ echo "[$(ts)] $f proton optimization failed."; return; }',
+              '  if "$ORCA_EXE" "${f}_protonopt.inp" > "$WORK/${f}_protonopt.out" 2>&1 && '
+              'grep -q "ORCA TERMINATED NORMALLY" "$WORK/${f}_protonopt.out"; then',
+              '    cp -f "${f}_protonopt.xyz" "$WORK"/ 2>/dev/null; echo "[$(ts)] $f protons optimized."',
+              "  else",
+              '    echo "[$(ts)] $f proton optimization failed."; echo "[$(ts)] $f energy calculation failed."; return',
+              "  fi",
+              '  if "$ORCA_EXE" "$f.inp" > "$WORK/$f.out" 2>&1 && grep -q "ORCA TERMINATED NORMALLY" "$WORK/$f.out"; then',
+              '    echo "[$(ts)] $f ORCA run done."',
+              "  else",
+              '    echo "[$(ts)] $f energy calculation failed."',
+              "  fi",
+              '  cp -f "$f.xyz" "${f}_trj.xyz" "$WORK"/ 2>/dev/null',
+              "}",
+              'echo "[$(ts)] Proton optimization files created."',
+              'echo "[$(ts)] ORCA input files created."',
+              f"MAXPAR={k}"]
     for f in frags:
-        lines += [f'"$ORCA_EXE" {q(f + "_protonopt.inp")} > {q(f + "_protonopt.out")} 2>&1 && '
-                  f'grep -q "ORCA TERMINATED NORMALLY" {q(f + "_protonopt.out")} && '
-                  f'echo "[$(ts)] {f} protons optimized." || echo "[$(ts)] {f} proton optimization failed."',
-                  "rm -f *.tmp *.tmp.*"]
-    lines.append('echo "[$(ts)] ORCA input files created."')
-    for f in frags:
-        lines += [f'if [ -f {q(f + "_protonopt.xyz")} ]; then',
-                  f'  "$ORCA_EXE" {q(f + ".inp")} > {q(f + ".out")} 2>&1 && grep -q "ORCA TERMINATED NORMALLY" '
-                  f'{q(f + ".out")} && echo "[$(ts)] {f} ORCA run done." || echo "[$(ts)] {f} energy calculation failed."',
-                  f'else echo "[$(ts)] {f} energy calculation failed."; fi',
-                  "rm -f *.tmp *.tmp.*"]
+        lines += [f"run_fragment {q(f)} &",
+                  'while [ "$(jobs -rp | wc -l)" -ge "$MAXPAR" ]; do wait -n 2>/dev/null || sleep 5; done']
+    lines += ["wait", 'echo "svui: other ORCA files (.gbw, .tmp …) are kept in $SCR"']
     lines += ['echo "svui: ORCA runs finished – Mol3D Bridge does the strain analysis when you open the job list"']
     return "\n".join(lines) + "\n"
 
@@ -1128,10 +1153,11 @@ class Project:
         self.b.run(f"cd {shlex.quote(work)} && rm -f -- *")
         cores = int(s["cores"])
         maxcore = int(_mem_mb(s["memory"]) * 0.75 / cores)
+        _, per = parallel_split(cores, len(mol.fragments))
         names = []
         for f in mol.fragments:
             frag = [(a, np.array([x, y, z])) for a, x, y, z in parse_xyz(f["text"])]
-            p1, p2 = E.orca_inputs(f["name"], base, frag, s["orca_keywords"], cores, maxcore)
+            p1, p2 = E.orca_inputs(f["name"], base, frag, s["orca_keywords"], per, maxcore)
             self.b.write_bytes(posixpath.join(work, f["name"] + "_protonopt.inp"), p1.encode())
             self.b.write_bytes(posixpath.join(work, f["name"] + ".inp"), p2.encode())
             # ORCA writes NAME.xyz (final geometry) itself – the fragment as cut is kept as NAME_fragment.xyz

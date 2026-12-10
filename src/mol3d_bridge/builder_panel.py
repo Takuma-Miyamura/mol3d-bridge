@@ -81,7 +81,8 @@ class GeometryDialog(QDialog):
         self.p0 = B.positions(self.orig)
         self.cur = B.measure(self.p0, self.atoms)
         mol = main.mol
-        lab = "–".join(f"{mol.GetAtomWithIdx(a).GetSymbol()}{a + 1}" for a in self.atoms)
+        nb = main.view.index_base
+        lab = "–".join(f"{mol.GetAtomWithIdx(a).GetSymbol()}{a + nb}" for a in self.atoms)
         lay = QVBoxLayout(self)
         head = QLabel(f"<b>{self.kind}</b> {lab}   (now {self.cur:.3f} {self.unit})")
         lay.addWidget(head)
@@ -223,7 +224,7 @@ class AtomList(QDialog):
             fz = set(B.frozen(m))
             self.tbl.setRowCount(m.GetNumAtoms())
             for i, a in enumerate(m.GetAtoms()):
-                it = QTableWidgetItem(str(i + 1))
+                it = QTableWidgetItem(str(i + self.main.view.index_base))
                 it.setFlags(it.flags() & ~Qt.ItemIsEditable)
                 self.tbl.setItem(i, 0, it)
                 sym = "Bq" if a.GetAtomicNum() == 0 else a.GetSymbol()
@@ -253,7 +254,7 @@ class AtomList(QDialog):
                     return
                 new = B.change_element(B.single_conf(m, self.main.view.conf_id), [r], sym,
                                        self.main.builder_panel.cap.isChecked())
-                self.main.builder_apply(new, f"Atom {r + 1} is now {sym}.", [r])
+                self.main.builder_apply(new, f"Atom {r + self.main.view.index_base} is now {sym}.", [r])
             elif 2 <= c <= 4:
                 v = float(it.text().replace(",", "."))
                 conf = m.GetConformer(self.main.view.conf_id)
@@ -344,7 +345,7 @@ def homa_report(main):
         h, bla = B.homa(sub, r)
         hs = "–" if h is None else f"{h:.3f}"
         bs = "–" if bla is None or (isinstance(bla, float) and math.isnan(bla)) else f"{bla:.3f}"
-        atoms = " ".join(f"{sub.GetAtomWithIdx(a).GetSymbol()}{a + 1}" for a in r)
+        atoms = " ".join(f"{sub.GetAtomWithIdx(a).GetSymbol()}{a + main.view.index_base}" for a in r)
         if len(atoms) > 60:
             atoms = atoms[:57] + "…"
         lines.append(f"<tr><td>{name}</td><td>{atoms}</td><td align=right>{hs}</td><td align=right>{bs}</td></tr>")

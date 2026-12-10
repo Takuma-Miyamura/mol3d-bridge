@@ -10,10 +10,6 @@ rotatable 3D structure, or write ORCA / Gaussian input files.
 © 2026 Takuma Miyamura — MIT license (see `LICENSE`). Third-party components and their
 licenses: `THIRD_PARTY_NOTICES.md` and `licenses/`.
 
-> ChemDraw and Chem3D are trademarks of Revvity, Inc. Mol3D Bridge is an independent project and
-> is not affiliated with, sponsored or endorsed by Revvity. ReShiki is an independent open-source
-> project; Mol3D Bridge contains no ReShiki code.
-
 ## Quick installation (Windows)
 
 1. **Download** the project as a zip file (on GitHub: green **Code** button ▸ **Download ZIP**).
@@ -172,6 +168,21 @@ Each build runs a self-test of the finished program (`"Mol3D Bridge" --selftest`
 packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
+
+## What's new in 1.15.7
+
+- **StrainViz with ORCA runs much faster**: fragments now run side by side instead of one after the other –
+  e.g. 24 cores and 5 fragments: 3 fragments at a time with 8 cores each (ORCA gains little from more than
+  ~8 cores on a small fragment). Each fragment runs in node scratch (/scratch/$USER/JOBID) instead of the
+  network home folder; the outputs are written to the project as before, .gbw/.tmp files stay in scratch.
+  The job log says how the cores are split.
+
+## What's new in 1.15.6
+
+- **Atom numbers, ORCA or Gaussian**: the **# Labels** button in the corner of every 3D view (next to 🎨 View),
+  the right-click menu, or *View ▸ Labels and atom numbers*. Show *Atom numbers* or *Element + number* (C1, O2 …),
+  numbered **as ORCA (first atom = 0)** or **as Gaussian (first atom = 1)**. The choice is remembered and also used
+  for measurements, the builder's atom table and the HOMA table. *Ctrl+Shift+N* switches the numbers on / off.
 
 ## What's new in 1.15.5
 

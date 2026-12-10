@@ -165,7 +165,7 @@ class MolView(QWidget):
         self.highlight = None         # QColor: frame drawn around the view (e.g. the active panel)
         self.bond_colors = None       # {(i, j): QColor} – e.g. StrainViz strain; atoms then drawn neutral
         self.trace = None             # energy curve of the running / last optimization
-        self.index_base = 0           # 1 for StrainViz results (atoms numbered from 1 there)
+        self.index_base = MolView.numbering()   # 0 = ORCA (0, 1, 2 …), 1 = Gaussian / GaussView (1, 2, 3 …)
         self.atom_colors = {}         # {atom: QColor} overrides, e.g. fragment coverage / capping H
         self.outline = False          # black outlines (CYLview-like)
         self.depth_cue = MolView.fog_default   # far atoms fade into the background (View ▸ Depth fog)
@@ -187,16 +187,40 @@ class MolView(QWidget):
         self._look_btn.setStyleSheet("QToolButton { background: rgba(255,255,255,170); border: 1px solid #bbb; "
                                      "border-radius: 4px; padding: 1px 5px; font-size: 11px; }")
         self._look_btn.clicked.connect(lambda: self.open_look(self.look_title))
+        self._lab_btn = QToolButton(self)                 # atom labels / numbers right on the view
+        self._lab_btn.setText("# Labels")
+        self._lab_btn.setToolTip("Labels and atom numbers – ORCA numbering (first atom 0) or Gaussian (first atom 1)")
+        self._lab_btn.setAutoRaise(True)
+        self._lab_btn.setCursor(Qt.ArrowCursor)
+        self._lab_btn.setStyleSheet("QToolButton { background: rgba(255,255,255,170); border: 1px solid #bbb; "
+                                    "border-radius: 4px; padding: 1px 16px 1px 5px; font-size: 11px; }")
+        self._lab_btn.setPopupMode(QToolButton.InstantPopup)
+        self._lab_menu = QMenu(self._lab_btn)
+        self._lab_menu.aboutToShow.connect(lambda: self.fill_label_menu(self._lab_menu))
+        self._lab_btn.setMenu(self._lab_menu)
         self.setMouseTracking(True)
 
     def resizeEvent(self, e):
+        self._place_buttons()
+        super().resizeEvent(e)
+
+    def _place_buttons(self):
         b = self._look_btn
         b.adjustSize()
         b.move(self.width() - b.width() - 6, 6)
-        super().resizeEvent(e)
+        lb = self._lab_btn
+        if self.labels in ("index", "symindex"):
+            lb.setText("# ORCA (from 0)" if self.index_base == 0 else "# Gaussian (from 1)")
+        else:
+            lb.setText("# Labels")
+        lb.adjustSize()
+        lb.setMinimumWidth(lb.fontMetrics().horizontalAdvance(lb.text()) + 48)
+        lb.resize(lb.minimumWidth(), b.height())
+        lb.move(b.x() - lb.width() - 4, 6)
 
     def show_look_button(self, on=True):
         self._look_btn.setVisible(on)
+        self._lab_btn.setVisible(on)
 
     lookChanged = Signal()
 
@@ -367,6 +391,9 @@ class MolView(QWidget):
 
     # ---------------------------------------------------------------- paint
     def paintEvent(self, _):
+        if getattr(self, "_lab_state", None) != (self.labels, self.index_base):   # set elsewhere (TS window …)
+            self._lab_state = (self.labels, self.index_base)
+            self._place_buttons()
         p = QPainter(self)
         self._paint(p, self.width(), self.height(), None)
 
@@ -575,6 +602,8 @@ class MolView(QWidget):
                 atom = self.mol.GetAtomWithIdx(a)
                 if self.labels == "index":
                     txt = str(a + self.index_base)
+                elif self.labels == "symindex":
+                    txt = ("Bq" if sym == "*" else sym) + str(a + self.index_base)
                 elif sym == "*":
                     continue                        # NICS probes: the purple dot is enough
                 elif self.labels == "all" or sym not in ("C", "H"):
@@ -1019,6 +1048,56 @@ class MolView(QWidget):
             self.selectionChanged.emit(self.measurement())
         self.update()
 
+    LABELS = (("none", "No labels"), ("hetero", "Heteroatoms"), ("all", "All elements"),
+              ("index", "Atom numbers"), ("symindex", "Element + number  (C1, O2 …)"))
+
+    @staticmethod
+    def numbering():
+        """Saved numbering: 0 = ORCA (from 0), 1 = Gaussian (from 1)."""
+        try:
+            return 1 if int(QSettings("Mol3DBridge", "Mol3DBridge").value("view/index_base", 0)) == 1 else 0
+        except (TypeError, ValueError):
+            return 0
+
+    def set_numbering(self, base, remember=True):
+        self.index_base = int(base)
+        if remember:
+            QSettings("Mol3DBridge", "Mol3DBridge").setValue("view/index_base", int(base))
+        self.labels_changed()
+
+    def set_label_mode(self, k):
+        self.labels = k
+        self.labels_changed()
+
+    def labels_changed(self):
+        self._place_buttons()
+        self.update()
+        sig = getattr(self, "lookChanged", None)
+        if sig is not None:
+            sig.emit()
+
+    def fill_label_menu(self, m):
+        """Labels + numbering (ORCA from 0 / Gaussian from 1) – the same menu everywhere."""
+        m.clear()
+        g = QActionGroup(m)
+        for key, name in MolView.LABELS:
+            a = m.addAction(name)
+            a.setCheckable(True)
+            a.setChecked(self.labels == key)
+            a.triggered.connect(lambda _=False, k=key: self.set_label_mode(k))
+            g.addAction(a)
+        m.addSeparator()
+        g2 = QActionGroup(m)
+        for base, name in ((0, "Numbering as ORCA  (first atom = 0)"), (1, "Numbering as Gaussian  (first atom = 1)")):
+            a = m.addAction(name)
+            a.setCheckable(True)
+            a.setChecked(self.index_base == base)
+            a.triggered.connect(lambda _=False, b=base: (self.set_numbering(b),
+                                                         self.labels in ("index", "symindex") or
+                                                         self.set_label_mode("symindex")))
+            g2.addAction(a)
+        return m
+
     def picture_menu(self, global_pos):
         if self.mol is None:
             return
@@ -1048,6 +1127,7 @@ class MolView(QWidget):
             self, picture._options(self, True, self.outline, False, False, True)))
         m.addSeparator()
         m.addAction("View / appearance…  (colors, sizes, shine, opacity, templates)", lambda: self.open_look())
+        self.fill_label_menu(m.addMenu("Labels and atom numbers (ORCA / Gaussian)"))
         o = m.addAction("Show bond orders (off: all single sticks)")
         o.setCheckable(True)
         o.setChecked(bool(self.look.get("orders", True)))
@@ -1562,14 +1642,11 @@ class Main(QMainWindow):
         self.view.depth_cue = a_fog.isChecked()
         vm.addSeparator()
         self.act("Show &hydrogens", self.toggle_h, "Ctrl+H", vm, checkable=True, checked=True)
-        lg = QActionGroup(self)
-        lm = vm.addMenu("&Labels")
-        for key, name in (("none", "None"), ("hetero", "Heteroatoms"), ("all", "All elements"),
-                          ("index", "Atom index (0-based, as ORCA)")):
-            a = QAction(name, self, checkable=True)
-            a.setChecked(key == self.view.labels)
-            a.triggered.connect(lambda _=False, k=key: self.set_labels(k))
-            lg.addAction(a); lm.addAction(a)
+        lm = vm.addMenu("&Labels and atom numbers")
+        lm.aboutToShow.connect(lambda: self.view.fill_label_menu(lm))
+        self.view.fill_label_menu(lm)
+        self.act("Atom &numbers on / off", self.toggle_numbers, "Ctrl+Shift+N", vm,
+                 "Show the atom numbers (ORCA or Gaussian numbering – choose under Labels)")
         vm.addSeparator()
         self.act("&Best 2D orientation", self.best_view, "Ctrl+0", vm,
                  "Lay the molecule flat in the screen plane (good before copying back)")
@@ -1660,6 +1737,15 @@ class Main(QMainWindow):
         tb.addWidget(b3)
         tb.addAction(self.a_fog); self.a_fog.setIconText("Fog")
         tb.addAction(self.a_look); self.a_look.setIconText("🎨 View")
+        self.b_labels = QToolButton()
+        self.b_labels.setPopupMode(QToolButton.InstantPopup)
+        self.b_labels.setToolTip("Labels and atom numbers – ORCA numbering (first atom 0) or Gaussian (first atom 1)")
+        self._lab_menu = QMenu(self.b_labels)
+        self._lab_menu.aboutToShow.connect(lambda: self.view.fill_label_menu(self._lab_menu))
+        self.b_labels.setMenu(self._lab_menu)
+        self._label_button_text()
+        self.view.lookChanged.connect(self._label_button_text)
+        tb.addWidget(self.b_labels)
         tb.addSeparator()
         self.smiles = QLineEdit(); self.smiles.setPlaceholderText("SMILES / InChI  ↵")
         self.smiles.setMaximumWidth(260)
@@ -3020,7 +3106,19 @@ class Main(QMainWindow):
             a.setChecked(True)
 
     def set_labels(self, k):
-        self.view.labels = k; self.view.update()
+        self.view.set_label_mode(k)
+
+    def toggle_numbers(self):
+        v = self.view
+        v.set_label_mode("hetero" if v.labels in ("index", "symindex") else "symindex")
+
+    def _label_button_text(self):
+        v = self.view
+        if v.labels in ("index", "symindex"):
+            t = "# ORCA (0…)" if v.index_base == 0 else "# Gaussian (1…)"
+        else:
+            t = "# Labels"
+        self.b_labels.setText(t + " ▾")
 
     def toggle_h(self, v):
         self.view.show_h = v; self.view.update()

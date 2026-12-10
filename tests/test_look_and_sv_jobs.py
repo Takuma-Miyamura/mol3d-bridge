@@ -118,3 +118,17 @@ def test_single_bonds_only(app):
     v.set_orders(False)
     assert v.look["orders"] is False and _render(v) != a
     assert look.templates()["Simple ball & stick (single bonds only)"]["orders"] is False
+
+
+def test_atom_numbers_orca_or_gaussian(app, tmp_path, monkeypatch):
+    from mol3d_bridge.app import MolView
+    v = _view(app)
+    m = v.fill_label_menu(v._lab_menu)
+    names = [a.text() for a in m.actions() if a.text()]
+    assert "Numbering as ORCA  (first atom = 0)" in names and "Numbering as Gaussian  (first atom = 1)" in names
+    [a for a in m.actions() if a.text().startswith("Numbering as Gaussian")][0].trigger()
+    assert v.index_base == 1 and v.labels == "symindex" and MolView.numbering() == 1
+    assert MolView().index_base == 1                          # new views follow the saved choice
+    a = _render(v)
+    v.set_numbering(0)
+    assert MolView.numbering() == 0 and _render(v) != a        # other numbers drawn

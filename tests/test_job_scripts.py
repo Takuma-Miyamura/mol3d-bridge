@@ -55,3 +55,31 @@ def test_gaussian_keeps_log_gjf_fchk_slurm(tmp_path):
     assert top == ["mol"]
     assert res == ["mol.fchk", "mol.gjf", "mol.log", "mol.slurm-5.txt"]
     assert scr == ["mol.chk", "mol.sh"]
+
+
+def test_strainviz_orca_runs_fragments_side_by_side(tmp_path):
+    from mol3d_bridge import cluster as C
+    assert C.parallel_split(24, 5) == (3, 8) and C.parallel_split(8, 5) == (1, 8) and C.parallel_split(4, 2) == (1, 4)
+    b = tmp_path / "bin"
+    b.mkdir()
+    trace = tmp_path / "trace"
+    (b / "orca").write_text("#!/bin/bash\nn=${1%.inp}\n"
+                            f"echo \"$(date +%s.%N) start $n $(grep -o 'nprocs [0-9]*' $1)\" >> {trace}\n"
+                            "sleep 1; touch $n.xyz ${n}_trj.xyz $n.gbw; echo 'ORCA TERMINATED NORMALLY'\n")
+    (b / "orca").chmod(stat.S_IRWXU)
+    frags = [f"m_frag{i}" for i in range(1, 6)]
+    s = dict(cores="24", time="1:00:00", memory="48GB", orca_keywords="r2SCAN-3c", orca_module="",
+             orca_command=str(b / "orca"), scratch=str(tmp_path / "scr"))
+    work = tmp_path / "root" / "orca" / "m"
+    work.mkdir(parents=True)
+    for f in frags:
+        (work / f"{f}_protonopt.inp").write_text("! x Opt\n%pal nprocs 8 end\n")
+        (work / f"{f}.inp").write_text("! x Opt\n%pal nprocs 8 end\n")
+    (tmp_path / "job.sh").write_text(C.orca_job_script(str(tmp_path / "root"), "m", frags, s))
+    r = subprocess.run(["bash", str(tmp_path / "job.sh")], capture_output=True, text=True, timeout=120,
+                       env=dict(os.environ, SLURM_JOB_ID="1"))
+    assert r.stdout.count("ORCA run done") == 5 and "3 fragment(s) at a time × 8 cores" in r.stdout
+    starts = sorted(float(l.split()[0]) for l in trace.read_text().splitlines())
+    assert starts[2] - starts[0] < 0.8                      # three fragments started together
+    names = os.listdir(work)
+    assert all(f"{f}.out" in names and f"{f}.xyz" in names for f in frags) and not any(n.endswith(".gbw") for n in names)

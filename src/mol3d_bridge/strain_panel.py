@@ -246,7 +246,7 @@ class StrainPanel(QDockWidget):
 
     def clear(self):
         self.main.view.bond_colors = None
-        self.main.view.index_base = 0
+        self.main.view.index_base = self.main.view.numbering()
         self.main.view.legend = None
         self.main.view.update()
         self.hide()
@@ -254,7 +254,7 @@ class StrainPanel(QDockWidget):
     def _mol_changed(self):
         if self.res is not None and self.main.view.mol is not self.res.mol:
             self.res = None
-            self.main.view.index_base = 0
+            self.main.view.index_base = self.main.view.numbering()
             self.hide()
 
 
