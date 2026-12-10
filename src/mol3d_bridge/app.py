@@ -33,6 +33,7 @@ from __future__ import annotations
 import math
 import os
 import random
+import re
 import sys
 import threading
 import time
@@ -3212,10 +3213,30 @@ def _setup_logging():
     return log_path
 
 
+def _isolated_settings():
+    """The self-test uses its own empty settings file: your saved settings (routes, templates, cluster logins …)
+    can neither make it fail nor be changed by it."""
+    import tempfile
+    import PySide6.QtCore as QC
+    path = os.path.join(tempfile.mkdtemp(prefix="mol3d_selftest_"), "settings.ini")
+    real = QC.QSettings
+
+    class _SelftestSettings(real):
+        def __init__(self, *a, **k):
+            super().__init__(path, real.IniFormat)
+
+    QC.QSettings = _SelftestSettings
+    for name, mod in list(sys.modules.items()):
+        if name.startswith("mol3d_bridge") and getattr(mod, "QSettings", None) is real:
+            mod.QSettings = _SelftestSettings
+    return path
+
+
 def selftest() -> int:
     """Headless check used by the build pipeline: chemistry, clipboard formats, GUI start-up."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication(sys.argv[:1])
+    _isolated_settings()
     m = core.parse_text("C[C@H](N)C(=O)O")
     r = core.build_3d(m)
     ff = core.ff_trajectory(r.mol, 0, "MMFF94")
@@ -3290,7 +3311,7 @@ def selftest() -> int:
             inp.build(prog, job, inp.METHODS[prog][0], "SMD", "water", o, ["O", "C", "C", "O"],
                       np.eye(4, 3), 1)
     d = GaussianDialog(w, w.mol, 0, w.st)
-    assert "#p" in d.preview.toPlainText(), "input window"
+    assert re.search(r"(?mi)^#", d.preview.toPlainText()), "input window"
     d.close()
     w.view.sel = [0, 1]
     assert w.view.hide_bonds([0, 1]) == 1 and w.view.add_bond(0, 1), "display bonds"

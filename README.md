@@ -169,6 +169,12 @@ packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
 
+## What's new in 1.15.8
+
+- **Building the installer no longer fails with "AssertionError: input window"**: the self-test run by
+  `build_windows.bat` used your own saved settings, so a Gaussian route you had saved without "#p" made it fail.
+  The self-test now uses its own empty settings – it cannot fail because of your settings and never changes them.
+
 ## What's new in 1.15.7
 
 - **StrainViz with ORCA runs much faster**: fragments now run side by side instead of one after the other –
