@@ -169,6 +169,12 @@ packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
 
+## What's new in 1.15.12
+
+- **Files tab: same name at the destination → you are asked** (uploads, downloads, drag & drop, moving into a
+  sub-folder): **Overwrite**, **Keep both** (the new copy gets a number: `frag1_2.out` – no spaces, so it stays easy
+  to use on the cluster), **Skip** or **Cancel**. With several clashes, tick "Do the same for the other … files".
+
 ## What's new in 1.15.11
 
 - **StrainViz ▸ Jobs ▸ Remove…** takes a finished (or cancelled / failed) job off the list and moves its files out

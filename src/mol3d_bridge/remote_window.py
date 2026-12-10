@@ -246,6 +246,52 @@ class RemoteFS:
 # ======================================================================================
 # transfers (own thread + own SFTP channel so browsing stays responsive)
 # ======================================================================================
+def unique_name(name, taken):
+    """frag1.out → frag1_2.out (or _3 …) – no spaces, so the copy is easy to use on the cluster."""
+    stem, ext = name, ""
+    for e in (".molden.input", ".tar.gz"):
+        if name.lower().endswith(e):
+            stem, ext = name[:-len(e)], name[-len(e):]
+            break
+    else:
+        if "." in name[1:]:
+            stem, ext = name.rsplit(".", 1)
+            ext = "." + ext
+    k = 2
+    while f"{stem}_{k}{ext}" in taken:
+        k += 1
+    return f"{stem}_{k}{ext}"
+
+
+class ConflictDialog(QMessageBox):
+    """'frag1.out already exists there' → Overwrite / Keep both / Skip / Cancel (+ 'for the other n files')."""
+
+    @staticmethod
+    def ask(parent, name, folder, n_more):
+        d = QMessageBox(parent)
+        d.setIcon(QMessageBox.Question)
+        d.setWindowTitle("File already exists")
+        d.setText(f"<b>{name}</b> already exists in<br>{folder}")
+        d.setInformativeText(f"Overwrite it, or keep both (the new one is saved as "
+                             f"<b>{unique_name(name, {name})}</b>)?")
+        b_over = d.addButton("Overwrite", QMessageBox.AcceptRole)
+        b_both = d.addButton("Keep both", QMessageBox.AcceptRole)
+        b_skip = d.addButton("Skip", QMessageBox.RejectRole)
+        d.addButton(QMessageBox.Cancel)
+        d.setDefaultButton(b_both)
+        cb = None
+        if n_more > 0:
+            from PySide6.QtWidgets import QCheckBox
+            cb = QCheckBox(f"Do the same for the other {n_more} file(s) with existing names")
+            d.setCheckBox(cb)
+        d.exec()
+        c = d.clickedButton()
+        act = {b_over: "over", b_both: "both", b_skip: "skip"}.get(c)
+        if act is None:
+            return None
+        return (act, bool(cb and cb.isChecked()))
+
+
 class Transfers(QObject):
     progress = Signal(str, int, int)          # label, done bytes, total bytes
     finished_one = Signal(str, str, str)      # direction, destination, error
@@ -260,9 +306,10 @@ class Transfers(QObject):
         self.busy = False
         threading.Thread(target=self._loop, daemon=True).start()
 
-    def add(self, direction, src, dst_dir):
+    def add(self, direction, src, dst_dir, name=None):
+        """name: save under another name at the destination (Keep both)."""
         with self.cv:
-            self.q.append((direction, src, dst_dir))
+            self.q.append((direction, src, dst_dir, name))
             self.cv.notify()
 
     def stop(self):
@@ -279,21 +326,21 @@ class Transfers(QObject):
                         self.busy = False
                         self.idle.emit()
                     self.cv.wait()
-                direction, src, dst_dir = self.q.pop(0)
+                direction, src, dst_dir, new_name = self.q.pop(0)
                 self.busy, self.cancel = True, False
             try:
                 if sftp is None:
                     sftp = self.b.paramiko.SFTPClient.from_transport(self.b.transport)
-                dst = self._one(sftp, direction, src, dst_dir)
+                dst = self._one(sftp, direction, src, dst_dir, new_name)
                 self.finished_one.emit(direction, dst, "")
             except Exception as ex:  # noqa: BLE001
                 if sftp is not None and not self.b.alive():
                     sftp = None
                 self.finished_one.emit(direction, src, "cancelled" if self.cancel else str(ex) or type(ex).__name__)
 
-    def _one(self, sftp, direction, src, dst_dir):
+    def _one(self, sftp, direction, src, dst_dir, new_name=None):
         if direction == "up":
-            name = os.path.basename(src.rstrip("\\/"))
+            name = new_name or os.path.basename(src.rstrip("\\/"))
             dst = posixpath.join(dst_dir, name)
             if os.path.isdir(src):
                 self._mkdir(sftp, dst)
@@ -304,7 +351,7 @@ class Transfers(QObject):
                 size = os.path.getsize(src)
                 sftp.put(src, dst, callback=lambda a, b, n=name: self._cb(n, a, b or size))
             return dst
-        name = posixpath.basename(src.rstrip("/"))
+        name = new_name or posixpath.basename(src.rstrip("/"))
         dst = os.path.join(dst_dir, name)
         st_ = sftp.stat(src)
         if stat.S_ISDIR(st_.st_mode):
@@ -659,42 +706,100 @@ class FileBrowser(QWidget):
     def transfer(self, pane, names, dst=None):
         if not names:
             return
-        self.prog_lbl.setText(f"{len(names)} item(s) queued…")
-        self.b_stop.setEnabled(True)
         if pane is self.local:
-            for n in names:
-                self.tx.add("up", self.local.full(n), dst or self.remote.cwd)
+            self.queue("up", [self.local.full(n) for n in names], dst or self.remote.cwd)
         else:
-            for n in names:
-                self.tx.add("down", self.remote.full(n), dst or self.local.cwd)
+            self.queue("down", [self.remote.full(n) for n in names], dst or self.local.cwd)
+
+    # ---- same name at the destination: ask (overwrite / keep both / skip)
+    def _existing(self, side, folder):
+        try:
+            if side == "remote":
+                return {e[0] for e in self.rfs.listdir(folder)}
+            return set(os.listdir(folder))
+        except (IOError, OSError):
+            return set()
+
+    def resolve_names(self, srcs, dst_dir, side):
+        """[(src, new name or None)] – asks for every name that already exists in dst_dir. None: cancelled."""
+        have = self._existing(side, dst_dir)
+        names = [p.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] for p in srcs]
+        clash = [n for n in names if n in have]
+        out, rule, left = [], None, len(clash)
+        taken = set(have) | set(names)
+        for p, n in zip(srcs, names):
+            if n not in have:
+                out.append((p, None))
+                continue
+            left -= 1
+            act = rule or ConflictDialog.ask(self, n, dst_dir, left)
+            if act is None:
+                return None
+            if isinstance(act, tuple):                 # (action, apply to the rest)
+                act, rest = act
+                if rest:
+                    rule = act
+            if act == "skip":
+                continue
+            if act == "both":
+                new = unique_name(n, taken)
+                taken.add(new)
+                out.append((p, new))
+            else:
+                out.append((p, None))
+        return out
+
+    def queue(self, direction, srcs, dst_dir):
+        plan = self.resolve_names(srcs, dst_dir, "remote" if direction == "up" else "local")
+        if not plan:
+            self.prog_lbl.setText("Nothing transferred." if plan is not None else "Cancelled.")
+            return
+        self.prog_lbl.setText(f"{len(plan)} item(s) queued…")
+        self.b_stop.setEnabled(True)
+        for src, new in plan:
+            self.tx.add(direction, src, dst_dir, new)
 
     def dropped(self, pane, d):
         if d["kind"] == "urls":
             if pane is self.remote:
                 dst = self.remote.full(d["sub"]) if d["sub"] else self.remote.cwd
-                for p in d["paths"]:
-                    self.tx.add("up", p, dst)
-                self.b_stop.setEnabled(True)
+                self.queue("up", list(d["paths"]), dst)
             else:
-                for p in d["paths"]:
-                    tgt = os.path.join(self.local.full(d["sub"]) if d["sub"] else self.local.cwd, os.path.basename(p))
-                    if os.path.abspath(p) != os.path.abspath(tgt):
-                        (shutil.copytree if os.path.isdir(p) else shutil.copy2)(p, tgt)
+                folder = self.local.full(d["sub"]) if d["sub"] else self.local.cwd
+                srcs = [p for p in d["paths"]
+                        if os.path.abspath(p) != os.path.abspath(os.path.join(folder, os.path.basename(p)))]
+                for p, new in self.resolve_names(srcs, folder, "local") or []:
+                    tgt = os.path.join(folder, new or os.path.basename(p))
+                    if os.path.isdir(p):
+                        shutil.copytree(p, tgt, dirs_exist_ok=True)
+                    else:
+                        shutil.copy2(p, tgt)
                 self.local.refresh()
             return
         src_pane = self.remote if d["remote"] else self.local
         if src_pane is pane:                      # moved into a sub folder of the same side
             dst = pane.full(d["sub"])
             fs = pane.fs
-            names, folder = d["names"], d["dir"]
-            self.run(lambda: [fs.rename(fs.join(folder, n), fs.join(dst, n)) for n in names],
-                     lambda _: pane.refresh(), "Moving")
+            folder = d["dir"]
+            plan = self.resolve_names([fs.join(folder, n) for n in d["names"]], dst,
+                                      "remote" if pane is self.remote else "local")
+            if not plan:
+                return
+
+            existing = self._existing("remote" if pane is self.remote else "local", dst)
+
+            def move():
+                for p, new in plan:
+                    n = new or p.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+                    tgt = fs.join(dst, n)
+                    if new is None and n in existing:      # Overwrite
+                        fs.remove(tgt)
+                    fs.rename(p, tgt)
+            self.run(move, lambda _: pane.refresh(), "Moving")
             return
         dst = pane.full(d["sub"]) if d["sub"] else pane.cwd
         direction = "down" if d["remote"] else "up"
-        for n in d["names"]:
-            self.tx.add(direction, src_pane.fs.join(d["dir"], n), dst)
-        self.b_stop.setEnabled(True)
+        self.queue(direction, [src_pane.fs.join(d["dir"], n) for n in d["names"]], dst)
 
     def _progress(self, name, done, total):
         self.prog.setMaximum(max(1, total // 1024))
