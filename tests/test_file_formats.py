@@ -87,3 +87,21 @@ def test_molden_fast_reader_progress_and_indented_headers(tmp_path):
     p.write_text(txt)
     st3, wf3 = readers.read_molden(str(p))
     assert np.allclose(wf.mo_a, wf3.mo_a) and np.allclose(wf.e_a, wf3.e_a)
+
+
+def test_staffane_bridgeheads_no_valence_error():
+    """Bicyclo[1.1.1]pentane bridgeheads are 1.9 Å apart: bonding by distance gave a 5-bonded carbon and the
+    error 'Explicit valence for atom # … C, 5, is greater than permitted'. Now the cross-cage contact is dropped."""
+    from rdkit import Chem
+    from mol3d_bridge import readers
+    st, _ = readers.read(os.path.join(os.path.dirname(__file__), "data", "formats_staffane.gjf"))
+    m = core.mol_from_xyz(st.xyz())
+    ref = Chem.MolFromSmiles("c1ccc(cc1)C12CC(C1)(C2)C12CC(C1)(C2)c1ccccc1")
+    assert Chem.MolToSmiles(Chem.RemoveHs(m), isomericSmiles=False) == Chem.MolToSmiles(ref, isomericSmiles=False)
+
+
+def test_repair_never_raises():
+    from rdkit import Chem
+    bad = Chem.MolFromSmiles("C(C)(C)(C)(C)C", sanitize=False)          # 5-bonded carbon, no coordinates
+    m, note = core.repair(bad)
+    assert m.GetNumAtoms() == 6 and note

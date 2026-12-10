@@ -960,6 +960,24 @@ class ClusterWindow(QMainWindow):
             return self.error(e)
         warn = [t for l, t in m.checks if l == "warn"]
         orca = s.get("engine") == "ORCA"
+        if orca:
+            cores = max(1, int(s["cores"]))
+            per_core = C._mem_mb(s["memory"]) / cores / 1024
+            if per_core < 2:
+                good = f"{4 * cores}gb"
+                r = QMessageBox.question(
+                    self, "Memory",
+                    f"{s['memory']} for {cores} cores is only {per_core:.1f} GB per core. ORCA fragments that run "
+                    f"side by side can run out of memory (SLURM then stops them: 'signal 9 (Killed)').\n\n"
+                    f"Use {good} (4 GB per core) instead?",
+                    QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel)
+                if r == QMessageBox.Cancel:
+                    return
+                if r == QMessageBox.Yes:
+                    s["memory"] = good
+                    ed = getattr(self, "set_edits", {}).get("memory")
+                    if ed is not None:
+                        ed.setText(good)
         text = (f"Submit StrainViz for <b>{m.name}</b>?<br><br>{len(m.fragments)} fragments → "
                 f"{2 * len(m.fragments)} {'ORCA' if orca else 'Gaussian'} runs<br>"
                 f"{('ORCA ' + s['orca_keywords']) if orca else s['theory']} · {s['cores']} cores · {s['memory']} · "

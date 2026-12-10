@@ -114,9 +114,75 @@ def mol_from_xyz(text: str, charge: int = 0) -> Chem.Mol | None:
         return None
     try:
         rdDetermineBonds.DetermineBonds(m, charge=charge)
-    except Exception:
-        rdDetermineBonds.DetermineConnectivity(m)
-    return m
+        return m
+    except Exception:  # noqa: BLE001
+        pass
+    # bond orders failed – usually an atom with too many neighbours by distance (bicyclo[1.1.1]pentane / staffane
+    # bridgeheads 1.9 Å apart, close contacts in a scan or TS): drop those too-long bonds and try again
+    m = Chem.MolFromXYZBlock(text)
+    rdDetermineBonds.DetermineConnectivity(m)
+    fixed, _ = repair(m, charge)
+    return fixed
+
+
+def _max_valence(atom):
+    from rdkit.Chem import GetPeriodicTable
+    if atom.GetAtomicNum() == 0:
+        return 99
+    vl = [v for v in GetPeriodicTable().GetValenceList(atom.GetAtomicNum()) if v >= 0]
+    if not vl or max(vl) < 0:
+        return 99                                     # metals etc.: no limit
+    return max(vl) + max(0, atom.GetFormalCharge()) if atom.GetAtomicNum() in (6, 7, 8) else max(vl)
+
+
+def repair(mol, charge=0):
+    """A structure RDKit calls 'not chemically valid' (e.g. a carbon with 5 bonds because two atoms of a scan
+    or TS geometry came close) → a usable molecule and a short note, instead of an error.
+    With coordinates: the longest bonds of over-bonded atoms are dropped and the bond orders worked out again;
+    otherwise (or if that fails) the structure is kept as it is, without the valence check."""
+    from rdkit.Chem import rdDetermineBonds
+    m = Chem.RWMol(mol)
+    removed = []
+    if m.GetNumConformers():
+        pos = m.GetConformer().GetPositions()
+        for b in m.GetBonds():
+            b.SetBondType(Chem.BondType.SINGLE)
+            b.SetIsAromatic(False)
+        for a in m.GetAtoms():
+            a.SetIsAromatic(False)
+            a.SetNoImplicit(True)
+            a.SetFormalCharge(0)                      # leftovers of a failed bond-order guess
+            a.SetNumRadicalElectrons(0)
+            a.SetNumExplicitHs(0)
+        changed = True
+        while changed:
+            changed = False
+            for a in m.GetAtoms():
+                nb = [b for b in a.GetBonds()]
+                if len(nb) + a.GetNumExplicitHs() > _max_valence(a) and nb:
+                    far = max(nb, key=lambda b: float(np.linalg.norm(pos[b.GetBeginAtomIdx()] - pos[b.GetEndAtomIdx()])))
+                    i, j = far.GetBeginAtomIdx(), far.GetEndAtomIdx()
+                    m.RemoveBond(i, j)
+                    removed.append((i, j))
+                    changed = True
+                    break
+        try:
+            rdDetermineBonds.DetermineBondOrders(m, charge=charge)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            out = m.GetMol()
+            Chem.SanitizeMol(out)
+            note = (f"{len(removed)} too-long bond(s) at over-bonded atoms left out: "
+                    + ", ".join(f"{i}–{j}" for i, j in removed[:6]) if removed else "bond orders worked out again")
+            return out, note
+        except Exception:  # noqa: BLE001
+            pass
+    out = Chem.Mol(mol)
+    out.UpdatePropertyCache(strict=False)
+    Chem.SanitizeMol(out, Chem.SanitizeFlags.SANITIZE_ALL ^ Chem.SanitizeFlags.SANITIZE_PROPERTIES
+                     ^ Chem.SanitizeFlags.SANITIZE_KEKULIZE, catchErrors=True)
+    return out, "shown as it is (unusual valences – force fields may refuse it)"
 
 
 def parse_clipboard_item(kind: str, data: bytes) -> Chem.Mol | None:

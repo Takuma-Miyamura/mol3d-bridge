@@ -637,20 +637,35 @@ def orca_job_script(root, mol, frags, s):
               f'SCR="{s.get("scratch") or "/scratch/${USER}/${SLURM_JOB_ID}"}"',
               'mkdir -p "$SCR" 2>/dev/null || SCR="$WORK/.scratch_$SLURM_JOB_ID"',
               'ts() { date +"%Y-%m-%d %T"; }',
-              "run_fragment() {",
-              '  local f="$1" d="$SCR/$1"',
+              f"CORES={int(s['cores'])}; PER={per}",
+              "oom() {  # killed for memory (SLURM) or ORCA could not get enough",
+              '  grep -q -i -e "signal 9" -e "killed" -e "bad_alloc" -e "out of memory" -e "not enough memory" "$1"',
+              "}",
+              "why() {  # the reason, into this log",
+              '  echo "    ---- end of $(basename "$1") ----"; grep -v "^\\s*$" "$1" | tail -n 12 | sed "s/^/    | /"',
+              "}",
+              "run_fragment() {  # $1 fragment, $2 cores (empty: as in the input), $3 = 1: last try",
+              '  local f="$1" np="$2" last="$3" d="$SCR/$1"',
               '  mkdir -p "$d" && cp -f "$WORK/${f}_protonopt.inp" "$WORK/$f.inp" "$d"/ && cd "$d" || '
               '{ echo "[$(ts)] $f proton optimization failed."; return; }',
+              '  [ -n "$np" ] && sed -i "s/^%pal nprocs [0-9]* end/%pal nprocs $np end/" "${f}_protonopt.inp" "$f.inp"',
               '  if "$ORCA_EXE" "${f}_protonopt.inp" > "$WORK/${f}_protonopt.out" 2>&1 && '
               'grep -q "ORCA TERMINATED NORMALLY" "$WORK/${f}_protonopt.out"; then',
               '    cp -f "${f}_protonopt.xyz" "$WORK"/ 2>/dev/null; echo "[$(ts)] $f protons optimized."',
+              '  elif [ "$last" != 1 ] && [ "$PER" -lt "$CORES" ] && oom "$WORK/${f}_protonopt.out"; then',
+              '    echo "$f" >> "$SCR/again"; echo "svui: $f ran out of memory with $PER cores – it runs again '
+              'alone with all $CORES cores at the end (less memory per core)"; return',
               "  else",
-              '    echo "[$(ts)] $f proton optimization failed."; echo "[$(ts)] $f energy calculation failed."; return',
+              '    echo "[$(ts)] $f proton optimization failed."; why "$WORK/${f}_protonopt.out"',
+              '    echo "[$(ts)] $f energy calculation failed."; return',
               "  fi",
               '  if "$ORCA_EXE" "$f.inp" > "$WORK/$f.out" 2>&1 && grep -q "ORCA TERMINATED NORMALLY" "$WORK/$f.out"; then',
               '    echo "[$(ts)] $f ORCA run done."',
+              '  elif [ "$last" != 1 ] && [ "$PER" -lt "$CORES" ] && oom "$WORK/$f.out"; then',
+              '    echo "$f" >> "$SCR/again"; echo "svui: $f ran out of memory with $PER cores – it runs again '
+              'alone with all $CORES cores at the end (less memory per core)"; return',
               "  else",
-              '    echo "[$(ts)] $f energy calculation failed."',
+              '    echo "[$(ts)] $f energy calculation failed."; why "$WORK/$f.out"',
               "  fi",
               '  cp -f "$f.xyz" "${f}_trj.xyz" "$WORK"/ 2>/dev/null',
               "}",
@@ -660,6 +675,10 @@ def orca_job_script(root, mol, frags, s):
     for f in frags:
         lines += [f"run_fragment {q(f)} &",
                   'while [ "$(jobs -rp | wc -l)" -ge "$MAXPAR" ]; do wait -n 2>/dev/null || sleep 5; done']
+    lines += ["wait",
+              'if [ -s "$SCR/again" ]; then',
+              '  for f in $(cat "$SCR/again"); do run_fragment "$f" "$CORES" 1; done',
+              "fi"]
     lines += ["wait", 'echo "svui: other ORCA files (.gbw, .tmp …) are kept in $SCR"']
     lines += ['echo "svui: ORCA runs finished – Mol3D Bridge does the strain analysis when you open the job list"']
     return "\n".join(lines) + "\n"

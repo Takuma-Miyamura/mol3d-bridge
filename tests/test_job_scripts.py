@@ -83,3 +83,35 @@ def test_strainviz_orca_runs_fragments_side_by_side(tmp_path):
     assert starts[2] - starts[0] < 0.8                      # three fragments started together
     names = os.listdir(work)
     assert all(f"{f}.out" in names and f"{f}.xyz" in names for f in frags) and not any(n.endswith(".gbw") for n in names)
+
+
+def test_strainviz_orca_out_of_memory_runs_again_with_all_cores(tmp_path):
+    """frag3 is killed for memory with 8 cores (as on RAMSES: 'exited on signal 9 (Killed)') → it runs again alone
+    with all cores at the end and the job still finishes all fragments."""
+    from mol3d_bridge import cluster as C
+    b = tmp_path / "bin"
+    b.mkdir()
+    (b / "orca").write_text(
+        "#!/bin/bash\nn=${1%.inp}; np=$(grep -o 'nprocs [0-9]*' $1 | awk '{print $2}')\n"
+        "if [[ $n == frag3* && $np -lt 32 ]]; then echo 'Warning (ORCA_SCF): Not enough memory available!';"
+        " echo 'mpirun noticed that process rank 0 with PID 1 on node x exited on signal 9 (Killed).';"
+        " echo 'ORCA finished by error termination in LEANSCF'; exit 1; fi\n"
+        "touch $n.xyz ${n}_trj.xyz; echo \"np=$np\"; echo 'ORCA TERMINATED NORMALLY'\n")
+    (b / "orca").chmod(stat.S_IRWXU)
+    frags = [f"frag{i}" for i in range(1, 5)]
+    s = dict(cores="32", time="1:00:00", memory="20gb", orca_keywords="r2SCAN-3c", orca_module="",
+             orca_command=str(b / "orca"), scratch=str(tmp_path / "scr"))
+    work = tmp_path / "root" / "orca" / "m"
+    work.mkdir(parents=True)
+    for f in frags:
+        (work / f"{f}_protonopt.inp").write_text("! x Opt\n%pal nprocs 8 end\n%maxcore 480\n")
+        (work / f"{f}.inp").write_text("! x Opt\n%pal nprocs 8 end\n%maxcore 480\n")
+    (tmp_path / "job.sh").write_text(C.orca_job_script(str(tmp_path / "root"), "m", frags, s))
+    r = subprocess.run(["bash", str(tmp_path / "job.sh")], capture_output=True, text=True, timeout=120,
+                       env=dict(os.environ, SLURM_JOB_ID="1"))
+    assert r.stdout.count("ORCA run done") == 4, r.stdout
+    assert "frag3 ran out of memory with 8 cores" in r.stdout and "failed" not in r.stdout
+    assert "np=32" in (work / "frag3.out").read_text()
+    info = C.parse_log(r.stdout, 4) if hasattr(C, "parse_log") else None
+    if info:
+        assert not info["failed"] and info["gauss"] == 4

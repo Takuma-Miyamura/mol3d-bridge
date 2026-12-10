@@ -1955,12 +1955,14 @@ class Main(QMainWindow):
             self.statusBar().showMessage("Busy – wait for the current calculation (or press Esc) and paste again.")
             return
         mol = Chem.Mol(mol)
+        fixed = ""
         try:
             Chem.SanitizeMol(mol)
         except Exception as ex:  # noqa: BLE001
-            self.error(f"The structure from {origin} is not chemically valid:\n{ex}\n\n"
-                       "Check valences / charges in the drawing.")
-            return
+            mol, note = core.repair(mol)                 # no error box: repair or show as it is
+            fixed = f"Unusual structure ({str(ex).splitlines()[0][:80]}) – {note}."
+            import logging
+            logging.getLogger("mol3d_bridge").info("%s: %s", origin, fixed)
         if core.normalize_scale(mol):
             pass  # coordinates were in other units (points, 1/65536 pt, ...)
         self.push_undo()
@@ -1971,7 +1973,8 @@ class Main(QMainWindow):
             self.mol, self.energies, self.emeth = m, [], []
             self.view.trace = None
             self.show_model()
-            self.statusBar().showMessage(f"Loaded 3D structure from {origin}. Ctrl+M to minimize.")
+            self.statusBar().showMessage(f"Loaded 3D structure from {origin}. " +
+                                         (fixed + " " if fixed else "") + "Ctrl+M to minimize.", 30000 if fixed else 0)
             return
         self.run(core.build_3d, lambda r: self._embedded(r, origin),
                  "Building 3D model (this can take a few seconds for strained rings)…", mol, None, 1, self.seed)

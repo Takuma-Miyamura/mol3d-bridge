@@ -169,6 +169,22 @@ packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
 
+## What's new in 1.15.10
+
+- **StrainViz (ORCA): a fragment that runs out of memory is run again** – alone, with all cores, at the end of the
+  job (more cores → less memory needed per core), instead of failing. Seen on RAMSES with 20 GB for 32 cores:
+  "exited on signal 9 (Killed)" in LEANSCF.
+- **Submit warns about too little memory** for ORCA (under 2 GB per core) and offers 4 GB per core.
+- **The job log shows why a fragment failed**: the last lines of its ORCA output are copied into the log.
+
+## What's new in 1.15.9
+
+- **No more "not chemically valid / Explicit valence … is greater than permitted" errors.** Structures from
+  .gjf/.com/.inp/.xyz/outputs are bonded by distance; bicyclo[1.1.1]pentane (staffane) bridgeheads – 1.9 Å apart
+  across the cage – or close contacts in a scan / TS geometry gave a carbon 5 bonds and the file was refused.
+  Now such too-long contacts are left out and the bond orders worked out again (the staffane comes out exactly
+  as drawn); anything still unusual is shown as it is, with a note in the status bar instead of an error box.
+
 ## What's new in 1.15.8
 
 - **Building the installer no longer fails with "AssertionError: input window"**: the self-test run by
