@@ -169,6 +169,14 @@ packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
 
+## What's new in 1.15.15
+
+- **Every window fits on laptop screens**: windows and dialogs are shrunk onto the free screen area when they
+  open and moved fully onto it; if their content cannot become that small, it scrolls – the OK / Close / Submit
+  buttons at the bottom stay visible. Checked at 1280×720 (1920×1080 at 150 %) and 1024×600 for the main window,
+  Gaussian / ORCA input, Defaults, View, Cluster, StrainViz, TS search, EDDB, NCI, host–guest, diradical,
+  picture export and the guide.
+
 ## What's new in 1.15.14
 
 - **Dragging several cluster files works smoothly**: the files are no longer downloaded *before* the drag starts

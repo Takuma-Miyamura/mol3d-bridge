@@ -3370,6 +3370,8 @@ def main():
             pass
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    from . import fit
+    fit.install(app)                 # every window fits on small (laptop) screens
     app.setApplicationName("Mol3D Bridge")
     app.setOrganizationName("Mol3DBridge")
     app.setApplicationVersion(__version__)
