@@ -169,6 +169,17 @@ packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
 
+## What's new in 1.15.16
+
+- **Scan plots show the scanned coordinate**: for a dihedral scan the x axis is the dihedral (°), for an angle
+  the angle (°), for a bond the bond length (Å) – read from the Gaussian ModRedundant section or ORCA's
+  `%geom Scan`, measured in each scan geometry (dihedrals run continuously, e.g. 0 … 360 or −180 … 180; atom names
+  follow your ORCA / Gaussian numbering choice). ORCA parameter scans (%paras) use the parameter values. If the
+  scanned coordinate is unknown, the x axis is the scan step (1, 2, 3 …) – no longer the optimization step.
+- **The list shows Scan step, Opt. step and the scanned value**; clicking a point in the plot selects that step
+  in the list (scrolled into view) and shows it, with "scan step 5 of 12 (optimization step 63) · Dihedral … = 130.9 °"
+  in the status bar.
+
 ## What's new in 1.15.15
 
 - **Every window fits on laptop screens**: windows and dialogs are shrunk onto the free screen area when they

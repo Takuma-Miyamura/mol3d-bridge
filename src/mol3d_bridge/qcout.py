@@ -119,6 +119,55 @@ class QCResult:
         return conv if len(conv) > 1 else []
 
 
+_SCAN_KIND = {"B": "bond", "R": "bond", "A": "angle", "D": "dihedral"}
+
+
+def scan_coordinate(path):
+    """What a scan changes: dict(kind='bond'|'angle'|'dihedral', atoms=[0-based …]) from the Gaussian
+    ModRedundant section or ORCA's %geom Scan; or dict(kind='parameter', name='D7', values=[…]) for an ORCA
+    parameter scan (%paras). None if not found. With several scanned coordinates: the first one."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return None
+    m = re.search(r"The following ModRedundant input section has been read:\n((?:[^\n]*\S[^\n]*\n)+)", text)
+    if m:
+        for line in m.group(1).splitlines():
+            f = line.split()
+            if len(f) >= 3 and f[0].upper() in _SCAN_KIND and "S" in [x.upper() for x in f[1:]]:
+                n = {"bond": 2, "angle": 3, "dihedral": 4}[_SCAN_KIND[f[0].upper()]]
+                try:
+                    atoms = [int(x) - 1 for x in f[1:1 + n]]
+                except ValueError:
+                    continue
+                return {"kind": _SCAN_KIND[f[0].upper()], "atoms": atoms}
+    m = re.search(r"Relaxed Surface Scan.*?\n\s*(Bond|Angle|Dihedral)\s*\(([\d,\s]+)\)\s*:", text, re.S)
+    if m:
+        return {"kind": m.group(1).lower(), "atoms": [int(x) for x in m.group(2).replace(",", " ").split()]}
+    m = re.search(r"%geom\s+Scan\s*\n?(?:\|\s*\d+>)?\s*([BAD])\s+((?:\d+\s+){1,3}\d+)\s*=", text, re.I)
+    if m:
+        return {"kind": _SCAN_KIND[m.group(1).upper()], "atoms": [int(x) for x in m.group(2).split()]}
+    steps = re.findall(r"TRAJECTORY STEP\s+\d+\s*\n\s*(\w+)\s*:\s*(-?[\d.]+)", text)
+    if steps:
+        return {"kind": "parameter", "name": steps[0][0], "values": [float(v) for _, v in steps]}
+    return None
+
+
+def measure(coords, kind, atoms):
+    """Bond length (Å), angle or dihedral (°) of atoms (0-based) in an N×3 array."""
+    p = np.asarray(coords, float)[atoms]
+    if kind == "bond":
+        return float(np.linalg.norm(p[1] - p[0]))
+    if kind == "angle":
+        a, b = p[0] - p[1], p[2] - p[1]
+        return float(np.degrees(np.arccos(np.clip(a @ b / np.linalg.norm(a) / np.linalg.norm(b), -1, 1))))
+    b0, b1, b2 = p[0] - p[1], p[2] - p[1], p[3] - p[2]
+    b1n = b1 / np.linalg.norm(b1)
+    v, w = b0 - (b0 @ b1n) * b1n, b2 - (b2 @ b1n) * b1n
+    return float(np.degrees(np.arctan2(np.cross(b1n, v) @ w, v @ w)))
+
+
 def sniff(path):
     """'ORCA', 'Gaussian' or None, from the first ~200 lines."""
     try:

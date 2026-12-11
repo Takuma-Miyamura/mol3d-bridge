@@ -113,7 +113,7 @@ class CalcPanel(QDockWidget):
         self.eplot = Plot()
         self.eplot.clicked.connect(self._plot_pick_step)
         sp.addWidget(self.eplot)
-        self.step_tbl = _table(["Step", "E (Eh)", "ΔE (kcal/mol)", "Max force", "RMS force", ""])
+        self.step_tbl = _table(["Step", "Opt. step", "Value", "E (Eh)", "ΔE (kcal/mol)", "Max force", "RMS force", ""])
         self.step_tbl.itemSelectionChanged.connect(self._step_selected)
         sp.addWidget(self.step_tbl)
         sp.setSizes([220, 260])
@@ -281,6 +281,37 @@ class CalcPanel(QDockWidget):
         pts = self.r.scan_points() if self.only_scan.isChecked() else []
         return pts or list(range(len(self.r.frames)))
 
+    def _scan_values(self, steps):
+        """x value of every listed step from the scanned coordinate (bond Å / angle ° / dihedral °), with its
+        axis title – or (None, None) when the scanned coordinate is not known."""
+        if not (self._is_scan() or self._is_rigid_scan()):
+            return None, None
+        c = qcout.scan_coordinate(self.r.path)
+        if not c:
+            return None, None
+        if c["kind"] == "parameter":
+            vals = c["values"]
+            if len(vals) != len(steps):
+                return None, None
+            return [float(v) for v in vals], f"Scanned parameter {c['name']}"
+        try:
+            vals = [qcout.measure(self.r.frames[k].coords, c["kind"], c["atoms"]) for k in steps]
+        except (IndexError, ValueError):
+            return None, None
+        if c["kind"] == "dihedral":                     # one continuous run: …, 150, 180, 210 … (not −150)
+            vals = list(np.degrees(np.unwrap(np.radians(vals))))
+            if vals and vals[0] > 179.5:                 # Gaussian starting at 180°: show −180 … 180
+                vals = [v - 360 for v in vals]
+            elif vals and vals[0] <= -179.5 and max(vals) < 0:
+                vals = [v + 360 for v in vals]
+        vals = [float(v) + 0.0 for v in vals]           # no "-0.0"
+        vals = [0.0 if abs(v) < 5e-3 else v for v in vals]
+        nb = self.main.view.index_base
+        name = "–".join(f"{self.r.symbols[a]}{a + nb}" for a in c["atoms"])
+        unit = "Å" if c["kind"] == "bond" else "°"
+        label = {"bond": "Bond", "angle": "Angle", "dihedral": "Dihedral"}[c["kind"]]
+        return vals, f"{label} {name} ({unit})"
+
     def _fill_steps(self):
         if not self.r:
             return
@@ -288,30 +319,65 @@ class CalcPanel(QDockWidget):
         es = [self.r.frames[k].energy for k in steps]
         ok = [e for e in es if e is not None]
         ref = min(ok) if ok else 0.0
+        scan = self._is_scan()
+        vals, xlabel = self._scan_values(steps)
+        self._scan_x, self._scan_label = vals, xlabel
         t = self.step_tbl
         t.blockSignals(True)
         t.setRowCount(len(steps))
+        t.setHorizontalHeaderItem(0, QTableWidgetItem("Scan step" if scan or self._is_rigid_scan() else "Step"))
+        head = "Value"
+        if xlabel:
+            head = (xlabel.split(" ")[0] + (" (Å)" if "(Å)" in xlabel else " (°)")
+                    if xlabel.endswith(")") else xlabel.split(" ")[-1])
+        t.setHorizontalHeaderItem(2, QTableWidgetItem(head))
+        t.setColumnHidden(1, not scan)
+        t.setColumnHidden(2, vals is None)
+        unit_fmt = "{:.4f}" if xlabel and "(Å)" in xlabel else "{:.2f}"
         for row, k in enumerate(steps):
             f = self.r.frames[k]
-            t.setItem(row, 0, _item(k + 1))
-            t.setItem(row, 1, _item(f.energy, "{:.8f}"))
-            t.setItem(row, 2, _item(None if f.energy is None else (f.energy - ref) * KCAL, "{:.2f}"))
-            t.setItem(row, 3, _item(f.max_force, "{:.6f}"))
-            t.setItem(row, 4, _item(f.rms_force, "{:.6f}"))
-            t.setItem(row, 5, _item("✓ converged" if f.converged else "", color=GREEN, align=Qt.AlignLeft))
+            t.setItem(row, 0, _item(row + 1 if scan else k + 1))
+            t.setItem(row, 1, _item(k + 1))
+            t.setItem(row, 2, _item(vals[row] if vals else None, unit_fmt))
+            t.setItem(row, 3, _item(f.energy, "{:.8f}"))
+            t.setItem(row, 4, _item(None if f.energy is None else (f.energy - ref) * KCAL, "{:.2f}"))
+            t.setItem(row, 5, _item(f.max_force, "{:.6f}"))
+            t.setItem(row, 6, _item(f.rms_force, "{:.6f}"))
+            t.setItem(row, 7, _item("✓ converged" if f.converged else "", color=GREEN, align=Qt.AlignLeft))
         t.blockSignals(False)
         t.resizeColumnsToContents()
-        xs = [k + 1 for k, e in zip(steps, es) if e is not None]
-        ys = [(e - ref) * KCAL for e in es if e is not None]
+        # x: the scanned bond / angle / dihedral; else the scan step (1, 2, 3 …); else the optimization step
+        rows = [row for row, e in enumerate(es) if e is not None]
+        xs = [self._x_of_row(row, steps) for row in rows]
+        ys = [(es[row] - ref) * KCAL for row in rows]
         self._eplot_xy = (xs, ys)
         self._draw_eplot()
 
+    def _is_scan(self):
+        return bool(self.r and self.only_scan.isChecked() and self.r.scan_points())
+
+    def _is_rigid_scan(self):
+        """Unrelaxed scan: several single points, no optimization – every frame is a scan step."""
+        return bool(self.r and len(self.r.frames) > 1 and all(f.max_force is None for f in self.r.frames))
+
+    def _x_of_row(self, row, steps):
+        vals = getattr(self, "_scan_x", None)
+        if vals:
+            return vals[row]
+        return row + 1 if self._is_scan() else steps[row] + 1
+
+    def _x_of_frame(self, k):
+        steps = self._steps()
+        return self._x_of_row(steps.index(k), steps) if k in steps else None
+
     def _draw_eplot(self):
         xs, ys = getattr(self, "_eplot_xy", ([], []))
-        hl = xs.index(self.frame + 1) if (self.frame + 1) in xs else None
+        x = self._x_of_frame(self.frame) if self.r else None
+        hl = xs.index(x) if x in xs else None
+        label = getattr(self, "_scan_label", None) or (
+            "Scan step" if self._is_scan() or self._is_rigid_scan() else "Optimization step")
         self.eplot.set([dict(x=xs, y=ys, color="#1e88e5", kind="line", points=len(xs) < 150, highlight=hl)],
-                       "Step" if not self.only_scan.isChecked() else "Scan point (optimization step)",
-                       "ΔE (kcal/mol)", title="Energy")
+                       label, "ΔE (kcal/mol)", title="Energy")
 
     def _fill_freqs(self):
         t = self.freq_tbl
@@ -544,7 +610,20 @@ class CalcPanel(QDockWidget):
         self._draw_eplot()
         f = self.r.frames[k]
         e = f" · E = {f.energy:.8f} Eh" if f.energy is not None else ""
-        self.main.statusBar().showMessage(f"{self.r.name}: step {k + 1} of {len(self.r.frames)}{e}")
+        steps = self._steps()
+        vals = getattr(self, "_scan_x", None)
+        val = ""
+        if vals and k in steps:
+            lab = (getattr(self, "_scan_label", "") or "").rsplit(" (", 1)
+            unit = lab[1].rstrip(")") if len(lab) > 1 else ""
+            val = f" · {lab[0]} = {vals[steps.index(k)]:.{4 if unit == 'Å' else 1}f}" + (f" {unit}" if unit else "")
+        if self._is_scan() and k in steps:
+            where = f"scan step {steps.index(k) + 1} of {len(steps)} (optimization step {k + 1}){val}"
+        elif self._is_rigid_scan():
+            where = f"scan step {k + 1} of {len(self.r.frames)}{val}"
+        else:
+            where = f"step {k + 1} of {len(self.r.frames)}"
+        self.main.statusBar().showMessage(f"{self.r.name}: {where}{e}")
 
     def _step_selected(self):
         rows = self.step_tbl.selectionModel().selectedRows()
@@ -552,10 +631,18 @@ class CalcPanel(QDockWidget):
             self.set_frame(self._steps()[rows[0].row()])
 
     def _plot_pick_step(self, x, _y):
+        """Click in the energy plot → that step is selected (and scrolled into view) in the list."""
         steps = self._steps()
-        if steps:
-            k = min(range(len(steps)), key=lambda i: abs(steps[i] + 1 - x))
-            self.step_tbl.selectRow(k)
+        if not steps:
+            return
+        row = min(range(len(steps)), key=lambda i: abs(self._x_of_row(i, steps) - x))
+        t = self.step_tbl
+        t.selectRow(row)
+        t.setCurrentCell(row, 0)
+        t.scrollToItem(t.item(row, 0), QAbstractItemView.PositionAtCenter)
+        t.setFocus()
+        if self.anim is None:
+            self.set_frame(steps[row])                # also when that row was already selected
 
     def _plot_pick_freq(self, x, _y):
         vib = self.r.vibrations if self.r else []
