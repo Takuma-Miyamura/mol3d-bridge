@@ -169,6 +169,12 @@ packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
 
+## What's new in 1.15.17
+
+- **`build_windows.bat` checks the download first** and explains problems in plain words instead of a long pip
+  error: a wrong PC clock ("certificate is not yet valid"), an inspected network / antivirus HTTPS scanning, or no
+  internet connection.
+
 ## What's new in 1.15.16
 
 - **Scan plots show the scanned coordinate**: for a dihedral scan the x axis is the dihedral (°), for an angle

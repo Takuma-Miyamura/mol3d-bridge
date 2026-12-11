@@ -39,6 +39,8 @@ if not exist .buildenv\Scripts\python.exe (
   %PY% -m venv .buildenv || goto :err
 )
 
+REM ---- can we download? (wrong PC clock, inspected network …: explained in plain words) -----------
+.buildenv\Scripts\python packaging\windows\check_net.py || goto :fail_quiet
 .buildenv\Scripts\python -m pip install --upgrade pip
 .buildenv\Scripts\python -m pip install ".[build]" || goto :err
 .buildenv\Scripts\python packaging\build.py --with-xtb || goto :err
@@ -59,5 +61,9 @@ exit /b 0
 :err
 echo.
 echo  Build failed - see the messages above.
+pause
+exit /b 1
+
+:fail_quiet
 pause
 exit /b 1
