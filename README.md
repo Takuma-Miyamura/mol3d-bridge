@@ -169,6 +169,14 @@ packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
 
+## What's new in 1.15.14
+
+- **Dragging several cluster files works smoothly**: the files are no longer downloaded *before* the drag starts
+  (with several files a progress window popped up in the middle of the drag and broke it). Inside the window only
+  the names travel and the transfer runs in the background; dropped on Explorer / Finder, the files are downloaded
+  at the drop (once).
+- **Progress for many files**: the Files tab shows "3 / 12 done…" and the number of items at the end.
+
 ## What's new in 1.15.13
 
 - **Files tab: a drop always lands in the folder that is open** on that side – letting go over a folder row no

@@ -53,3 +53,24 @@ def test_same_answer_for_all_and_skip_and_cancel(app, monkeypatch):
 def test_no_question_without_clash(app, monkeypatch):
     monkeypatch.setattr(R.ConflictDialog, "ask", staticmethod(lambda *a: pytest.fail("asked")))
     assert Stub(set()).resolve_names(["/x/a.out"], "/d", "remote") == [("/x/a.out", None)]
+
+
+def test_cluster_drag_downloads_only_when_explorer_asks(app, tmp_path):
+    calls = []
+
+    class Browser:
+        def download_for_drag(self, entries, quiet=False):
+            calls.append((list(entries), quiet))
+            out = []
+            for n, _ in entries:
+                p = tmp_path / n
+                p.write_text("x")
+                out.append(str(p))
+            return out
+
+    md = R.LazyDownloadMime(Browser(), [("a.out", False), ("b.out", False), ("c.log", False)])
+    assert md.hasUrls() and not calls                       # nothing downloaded while dragging
+    names = sorted(os.path.basename(u.toLocalFile()) for u in md.urls())
+    assert names == ["a.out", "b.out", "c.log"] and len(calls) == 1 and calls[0][1] is True
+    md.urls()
+    assert len(calls) == 1                                  # once only

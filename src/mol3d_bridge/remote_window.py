@@ -383,6 +383,34 @@ class Transfers(QObject):
 # ======================================================================================
 # one pane of the file browser
 # ======================================================================================
+class LazyDownloadMime(QMimeData):
+    """Cluster files being dragged: inside the window only names travel; Explorer / Finder asks for the files
+    (text/uri-list) at the drop – only then they are downloaded (once)."""
+
+    def __init__(self, browser, entries):
+        super().__init__()
+        self.browser, self.entries, self._urls = browser, list(entries), None
+
+    def formats(self):
+        f = list(super().formats())
+        return f + ["text/uri-list"] if "text/uri-list" not in f else f
+
+    def hasFormat(self, fmt):
+        return fmt == "text/uri-list" or super().hasFormat(fmt)
+
+    def retrieveData(self, fmt, typ):
+        if fmt != "text/uri-list":
+            return super().retrieveData(fmt, typ)
+        if self._urls is None:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                paths = self.browser.download_for_drag(self.entries, quiet=True)
+            finally:
+                QApplication.restoreOverrideCursor()
+            self._urls = [QUrl.fromLocalFile(p) for p in paths]
+        return list(self._urls)                    # QMimeData.urls() and the Windows / macOS drop both read this
+
+
 class FileTree(QTreeWidget):
     dropped = Signal(object)            # dict(kind, ...)
 
@@ -423,9 +451,11 @@ class FileTree(QTreeWidget):
         from PySide6.QtGui import QDrag
         md = self.mimeData(items)
         if self.pane.fs.remote:
-            local = self.pane.browser.download_for_drag([it.data(0, Qt.UserRole) for it in items])
-            if local:
-                md.setUrls([QUrl.fromLocalFile(p) for p in local])
+            # no download before the drag (a progress window in the middle of a drag broke multi-file drags);
+            # the files are fetched only if they are dropped outside the window (Explorer / Finder)
+            lazy = LazyDownloadMime(self.pane.browser, [it.data(0, Qt.UserRole) for it in items])
+            lazy.setData(MIME, md.data(MIME))
+            md = lazy
         drag = QDrag(self)
         drag.setMimeData(md)
         drag.exec(Qt.CopyAction)
@@ -759,7 +789,9 @@ class FileBrowser(QWidget):
         if not plan:
             self.prog_lbl.setText("Nothing transferred." if plan is not None else "Cancelled.")
             return
-        self.prog_lbl.setText(f"{len(plan)} item(s) queued…")
+        self._n_total = getattr(self, "_n_total", 0) + len(plan)
+        self._n_done = getattr(self, "_n_done", 0)
+        self.prog_lbl.setText(f"{self._n_done} / {self._n_total} done…")
         self.b_stop.setEnabled(True)
         for src, new in plan:
             self.tx.add(direction, src, dst_dir, new)
@@ -812,6 +844,9 @@ class FileBrowser(QWidget):
         self.prog.setFormat(f"{name}  {human(done)} / {human(total)}")
 
     def _done(self, direction, dst, err):
+        self._n_done = getattr(self, "_n_done", 0) + 1
+        if getattr(self, "_n_total", 0):
+            self.prog_lbl.setText(f"{self._n_done} / {self._n_total} done…")
         if err:
             self.errors.append(f"{os.path.basename(dst)}: {err}")
         cb = self._pending_open.pop(dst, None)
@@ -819,6 +854,8 @@ class FileBrowser(QWidget):
             cb(dst)
 
     def _idle(self):
+        n = getattr(self, "_n_done", 0)
+        self._n_total = self._n_done = 0
         self.b_stop.setEnabled(False)
         self.prog.setValue(self.prog.maximum())
         self.prog.setFormat("done")
@@ -829,11 +866,11 @@ class FileBrowser(QWidget):
             QMessageBox.warning(self, "Transfer", "\n".join(self.errors[:20]))
             self.errors = []
         else:
-            self.prog_lbl.setText("Transfers finished.")
+            self.prog_lbl.setText(f"Transfers finished ({n} item(s)).")
 
     DRAG_LIMIT = 500e6
 
-    def download_for_drag(self, entries):
+    def download_for_drag(self, entries, quiet=False):
         """Download cluster files/folders to a temporary folder (with a progress window) so that they
         can be dropped into Explorer. Returns the local paths, or [] (too big / cancelled)."""
         from PySide6.QtWidgets import QProgressDialog
@@ -866,9 +903,16 @@ class FileBrowser(QWidget):
             return []
         dest = os.path.join(user_data_dir(), "remote", "drag", time.strftime("%Y%m%d-%H%M%S"))
         os.makedirs(dest, exist_ok=True)
-        dlg = QProgressDialog("Downloading for the drop…", "Cancel", 0, max(1, int(total // 1024)), self)
-        dlg.setWindowModality(Qt.WindowModal)
-        dlg.setMinimumDuration(400)
+        if quiet:                                  # asked for by Explorer during the drop: no window
+            class _NoDialog:
+                def setValue(self, v): pass
+                def wasCanceled(self): return False
+                def close(self): pass
+            dlg = _NoDialog()
+        else:
+            dlg = QProgressDialog("Downloading for the drop…", "Cancel", 0, max(1, int(total // 1024)), self)
+            dlg.setWindowModality(Qt.WindowModal)
+            dlg.setMinimumDuration(400)
         done = [0]
         try:
             for rel, size in files:
@@ -878,7 +922,8 @@ class FileBrowser(QWidget):
 
                 def cb(a, b, base=base):
                     dlg.setValue(int((base + a) // 1024))
-                    QApplication.processEvents()
+                    if not quiet:
+                        QApplication.processEvents()
                     if dlg.wasCanceled():
                         raise RuntimeError("cancelled")
                 with rfs.lock:
