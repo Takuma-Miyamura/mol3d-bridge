@@ -394,7 +394,7 @@ class FileTree(QTreeWidget):
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.setDragEnabled(True)
         self.setAcceptDrops(True)
-        self.setDropIndicatorShown(True)
+        self.setDropIndicatorShown(False)   # drops go into the open folder, not onto a row
         self.setDragDropMode(QAbstractItemView.DragDrop)
         self.setSortingEnabled(False)
         self.header().setSectionResizeMode(0, QHeaderView.Stretch)
@@ -445,25 +445,30 @@ class FileTree(QTreeWidget):
     def supportedDropActions(self):
         return Qt.CopyAction
 
+    def _same_pane(self, md):
+        try:
+            return md.hasFormat(MIME) and json.loads(bytes(md.data(MIME)).decode())["pane"] == id(self.pane)
+        except (ValueError, KeyError):
+            return False
+
     def dragEnterEvent(self, e):
         md = e.mimeData()
-        if md.hasFormat(MIME) or md.hasUrls():
+        if (md.hasFormat(MIME) or md.hasUrls()) and not self._same_pane(md):
             e.setDropAction(Qt.CopyAction)
             e.accept()
+        else:
+            e.ignore()
 
     def dragMoveEvent(self, e):
         self.dragEnterEvent(e)
 
     def dropEvent(self, e):
+        # always into the folder that is open in this pane – never into a folder row under the mouse
         md = e.mimeData()
-        target = self.itemAt(e.position().toPoint())
         sub = None
-        if target is not None and target.data(0, Qt.UserRole) and target.data(0, Qt.UserRole)[1] \
-                and target.text(0) != "..":
-            sub = target.data(0, Qt.UserRole)[0]
         if md.hasFormat(MIME):
             d = json.loads(bytes(md.data(MIME)).decode())
-            if d["pane"] == id(self.pane) and sub is None:
+            if d["pane"] == id(self.pane):
                 return e.ignore()
             self.dropped.emit(dict(d, kind="pane", sub=sub))
         elif md.hasUrls():

@@ -169,6 +169,11 @@ packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
 
+## What's new in 1.15.13
+
+- **Files tab: a drop always lands in the folder that is open** on that side – letting go over a folder row no
+  longer puts the files into that folder. (To put files into a sub-folder: open it first, then drop.)
+
 ## What's new in 1.15.12
 
 - **Files tab: same name at the destination → you are asked** (uploads, downloads, drag & drop, moving into a
