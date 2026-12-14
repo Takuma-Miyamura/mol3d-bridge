@@ -169,6 +169,15 @@ packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
 
+## What's new in 1.16.1
+
+- DMF checked for real (xtb GFN2, PyDMF 1.2.2, cyipopt 1.8 from the one-click installation):
+  malonaldehyde proton transfer – DMF alone finds the symmetric TS (O–H 1.25 / 1.25 Å, one imaginary
+  frequency 1267i cm⁻¹, barrier 4.0 kcal/mol); butadiene + ethylene Diels–Alder – DMF TS guess with forming
+  C–C 2.14 / 2.17 Å (552i cm⁻¹), refined by pysisyphus to 2.13 / 2.13 Å (526i cm⁻¹), IRC connecting reactant
+  complex and cyclohexene; the whole run took 28 s on 2 cores.
+- The installation needs about 700 MB on disk (not 300 MB as stated before).
+
 ## What's new in 1.16.0
 
 - **TS search: Direct MaxFlux (DMF) as an alternative path method** (Calculation tab ▸ *Path method*).
@@ -180,7 +189,7 @@ packaging. Output goes to `dist/`.
   side. The Monitor tab shows the path after every DMF iteration.
 - **One-click installation** (*DMF (PyDMF)…*): PyDMF needs cyipopt, which only comes from conda-forge, so Mol3D
   Bridge downloads micromamba (checksum-pinned) and installs Python 3.12, ASE, cyipopt and PyDMF 1.2.2 into its
-  own folder (about 300 MB) – nothing else on the PC changes.
+  own folder (about 700 MB on disk) – nothing else on the PC changes.
 - References: S.-i. Koda, S. Saito, J. Chem. Theory Comput. 20, 2798 (2024); 20, 7176 (2024); 21, 3513 (2025).
 
 ## What's new in 1.15.17

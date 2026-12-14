@@ -838,7 +838,7 @@ class TSWindow(QMainWindow):
         self.dmf_lbl = QLabel("")
         self.b_dmf = QPushButton("DMF (PyDMF)…")
         self.b_dmf.setToolTip("Install PyDMF with cyipopt into Mol3D Bridge's own folder (conda-forge via "
-                              "micromamba, about 300 MB) – nothing else on the PC changes")
+                              "micromamba, about 700 MB on disk) – nothing else on the PC changes")
         self.b_dmf.clicked.connect(self.install_dmf)
         cl.addRow(self.b_dmf, self.dmf_lbl)
         self._dmf_status()
@@ -945,7 +945,7 @@ class TSWindow(QMainWindow):
                 self, "Install DMF",
                 "Direct MaxFlux needs PyDMF and the IPOPT optimizer (cyipopt), which only comes from conda-forge.\n\n"
                 f"Mol3D Bridge downloads micromamba (checksum-checked) and installs Python 3.12, ASE, cyipopt and "
-                f"PyDMF {dmf.PYDMF_VERSION} into its own folder:\n{self.dmf_dir()}\n\nAbout 300 MB, a few minutes. "
+                f"PyDMF {dmf.PYDMF_VERSION} into its own folder:\n{self.dmf_dir()}\n\nAbout 700 MB on disk, a few minutes. "
                 "Nothing else on this PC is changed.\n\nInstall now?") != QMessageBox.Yes:
             return
         import shutil
@@ -986,7 +986,7 @@ class TSWindow(QMainWindow):
         self.path_view.empty_text = "The reaction path appears here while the\nchain of states is optimized."
         self.profile = ProfilePlot()
         right.addWidget(self.stage_lbl)
-        right.addWidget(QLabel("Current reaction path (latest chain-of-states cycle):"))
+        right.addWidget(QLabel("Current reaction path (latest growing-string cycle or DMF iteration):"))
         right.addWidget(self.path_view, 1)
         right.addWidget(self.profile)
         sp = QSplitter(Qt.Horizontal)
