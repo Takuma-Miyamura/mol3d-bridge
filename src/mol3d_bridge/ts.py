@@ -775,7 +775,7 @@ def collect_results(workdir: str, react: Chem.Mol, prod: Chem.Mol | None = None)
     r = TSResult()
     trio = os.path.join(workdir, "left_ts_right_geoms.trj")
     names = {"minimum1": ["forward_end_opt.xyz", "forward_end.xyz", "forward_last.xyz"],
-             "ts": ["ts_opt.xyz", "ts_final_geometry.xyz", "splined_hei.xyz"],
+             "ts": ["ts_opt.xyz", "ts_final_geometry.xyz", "splined_hei.xyz", "dmf_ts_guess.xyz"],
              "minimum2": ["backward_end_opt.xyz", "backward_end.xyz", "backward_last.xyz"]}
     found = {}
     if os.path.isfile(trio):
@@ -838,7 +838,7 @@ def collect_results(workdir: str, react: Chem.Mol, prod: Chem.Mol | None = None)
     return r
 
 
-STAGES = [("preopt", "Pre-optimizing the end points"), ("cos", "Growing string / chain of states"),
+STAGES = [("preopt", "Pre-optimizing the end points"), ("cos", "Reaction path (growing string or DMF)"),
           ("tsopt", "TS optimization (+ Hessian)"), ("irc", "IRC"), ("endopt", "Optimizing the IRC ends"),
           ("done", "Finished")]
 
@@ -853,7 +853,7 @@ def current_stage(workdir: str) -> tuple:
         return "endopt", ""
     if has("*_irc.trj") or has("irc_data.h5"):
         return "irc", ""
-    if has("ts_*") and not has("ts_guess*") or has("ts_opt*"):
+    if has("ts_*") and not has("ts_guess*") or has("ts_opt*") or has("dmf_ts_guess.xyz"):
         return "tsopt", ""
     cyc = sorted(glob.glob(os.path.join(workdir, "cycle_*.trj")))
     if cyc:

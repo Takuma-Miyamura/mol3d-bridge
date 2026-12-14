@@ -63,9 +63,16 @@ GUIDE = {
         setup=["Calculate ▸ Transition-state search (Ctrl+T, or TS search… in the toolbar).",
                "Load reactant and product (pre-optimize them), start; follow the string as it grows.",
                "Send the TS to Gaussian / ORCA (Transition state) for the final structure."],
-        tips="The atom order must be the same in both structures (build the product by editing the reactant).",
+        tips="The atom order must be the same in both structures (build the product by editing the reactant). "
+             "Path method “Direct MaxFlux (DMF)” is an alternative to the growing string: the whole path is "
+             "optimized at once as a smooth curve and its highest point becomes the TS guess – often more "
+             "robust for difficult or concerted reactions. Installed with one click (PyDMF + cyipopt).",
         refs=[("J. Steinmetzer, S. Kupfer, S. Gräfe, Int. J. Quantum Chem. 2021, 121, e26390 (pysisyphus)",
                "https://doi.org/10.1002/qua.26390"),
+              ("S.-i. Koda, S. Saito, J. Chem. Theory Comput. 2024, 20, 2798 (direct MaxFlux, DMF)",
+               "https://doi.org/10.1021/acs.jctc.3c01246"),
+              ("S.-i. Koda, S. Saito, J. Chem. Theory Comput. 2024, 20, 7176 and 2025, 21, 3513 "
+               "(FB-ENM initial path)", "https://doi.org/10.1021/acs.jctc.4c00792"),
               ("B. Peters, A. Heyden, A. T. Bell, A. Chakraborty, J. Chem. Phys. 2004, 120, 7877 "
                "(growing string method)", ""),
               ("C. Bannwarth, S. Ehlert, S. Grimme, J. Chem. Theory Comput. 2019, 15, 1652 (GFN2-xTB)", "")]),

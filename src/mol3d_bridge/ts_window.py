@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 from rdkit import Chem
 
 from . import clipboard as clip
-from . import core, ts
+from . import core, dmf, ts
 from .app import GaussianDialog, MolView, OrcaDialog, StreamWorker, user_data_dir
 
 MONO = QFont("Consolas" if os.name == "nt" else "Menlo")
@@ -762,6 +762,27 @@ class TSWindow(QMainWindow):
         self.f = {}
         geo = QGroupBox("Path and TS")
         fl = QFormLayout(geo)
+        self.method = QComboBox()
+        self.method.addItem("Growing string / NEB (pysisyphus)", "pysis")
+        self.method.addItem("Direct MaxFlux (DMF, PyDMF)", "dmf")
+        self.method.setToolTip("How the reaction path and the TS guess are found. Either way pysisyphus then "
+                               "optimizes the TS, computes the Hessian and runs the IRC.\n\nDMF (Koda & Saito, "
+                               "JCTC 2024): the whole path is optimized variationally as a smooth curve; its "
+                               "highest point is the TS guess – often robust where a growing string struggles.")
+        self.method.setCurrentIndex(max(0, self.method.findData(self.st.value("ts/path_method", "pysis"))))
+        self.method.currentIndexChanged.connect(self._method_changed)
+        fl.addRow("Path method", self.method)
+        # DMF parameters
+        self.f["dmf_nmove"] = spin(3, 30, "dmf_nmove", 5)
+        self.f["dmf_nmove"].setToolTip("Movable points on the path (DMF evaluates nmove + 2 structures per step)")
+        self.f["dmf_beta"] = QDoubleSpinBox()
+        self.f["dmf_beta"].setRange(1.0, 100.0)
+        self.f["dmf_beta"].setDecimals(1)
+        self.f["dmf_beta"].setValue(float(self.st.value("ts/dmf_beta", 10.0)))
+        self.f["dmf_beta"].setToolTip("β in 1/eV (default 10): larger → the path concentrates on the barrier top")
+        self.f["dmf_beta"].valueChanged.connect(self.refresh_yaml)
+        self.f["dmf_tol"] = combo(["tight", "middle", "loose"], "dmf_tol", "middle")
+        self.f["dmf_teval"] = check("dmf_teval", True, "more points near the barrier top (update_teval)")
         self.f["coord_type"] = combo(["dlc", "redund", "cart"], "coord_type", "dlc")
         self.f["cos_type"] = combo(["gs", "neb", "szts"], "cos_type", "gs")
         self.f["max_nodes"] = spin(5, 60, "max_nodes", 18)
@@ -789,6 +810,11 @@ class TSWindow(QMainWindow):
                          ("IRC", "irc_type"), ("IRC rms(grad)", "rms_grad_thresh"), ("", "preopt"),
                          ("", "endopt")):
             fl.addRow(lab, self.f[key])
+        self._dmf_rows = [("DMF points (nmove)", "dmf_nmove"), ("DMF β (1/eV)", "dmf_beta"),
+                          ("DMF tolerance", "dmf_tol"), ("", "dmf_teval")]
+        for k, (lab, key) in enumerate(self._dmf_rows):
+            fl.insertRow(2 + k, lab, self.f[key])
+        self._form = fl
         calc = QGroupBox("Calculator (xtb)")
         cl = QFormLayout(calc)
         self.f["gfn"] = combo(["2", "1", "0", "ff"], "gfn", "2")
@@ -809,6 +835,13 @@ class TSWindow(QMainWindow):
         b.clicked.connect(lambda: (PysisDialog(self).exec(), self._pysis_status()))
         cl.addRow(b, self.pysis_lbl)
         self._pysis_status()
+        self.dmf_lbl = QLabel("")
+        self.b_dmf = QPushButton("DMF (PyDMF)…")
+        self.b_dmf.setToolTip("Install PyDMF with cyipopt into Mol3D Bridge's own folder (conda-forge via "
+                              "micromamba, about 300 MB) – nothing else on the PC changes")
+        self.b_dmf.clicked.connect(self.install_dmf)
+        cl.addRow(self.b_dmf, self.dmf_lbl)
+        self._dmf_status()
 
         self.custom = QCheckBox("Edit the YAML by hand (form changes no longer overwrite it)")
         self.yaml = QPlainTextEdit()
@@ -854,7 +887,8 @@ class TSWindow(QMainWindow):
         sl.setColumnStretch(1, 1)
         self._root_label()
         right = QVBoxLayout()
-        right.addWidget(QLabel("pysisyphus input (ts.yaml):"))
+        self.yaml_lbl = QLabel("pysisyphus input (ts.yaml):")
+        right.addWidget(self.yaml_lbl)
         right.addWidget(self.yaml, 1)
         right.addWidget(self.custom)
         right.addWidget(save)
@@ -863,8 +897,77 @@ class TSWindow(QMainWindow):
         g.addWidget(calc, 0, 1)
         g.addLayout(right, 0, 2, 2, 1)
         g.setColumnStretch(2, 1)
-        self.refresh_yaml()
+        self._method_changed()
         return w
+
+    # ------------------------------------------------------------------ DMF
+    def path_method(self):
+        return self.method.currentData() if hasattr(self, "method") else "pysis"
+
+    def _method_changed(self, *_):
+        on = self.path_method() == "dmf"
+        self.st.setValue("ts/path_method", self.path_method())
+        cos_keys = ("cos_type", "max_nodes", "climb", "opt_type", "max_cycles", "align")
+        for key in cos_keys:
+            self._form.setRowVisible(self.f[key], not on)
+        for _, key in self._dmf_rows:
+            self._form.setRowVisible(self.f[key], on)
+        self.b_dmf.setVisible(on)
+        self.dmf_lbl.setVisible(on)
+        self.yaml_lbl.setText("pysisyphus input for refining the DMF TS guess (ts.yaml) – TS optimization, "
+                              "Hessian, IRC:" if on else "pysisyphus input (ts.yaml):")
+        self.refresh_yaml()
+
+    def dmf_dir(self):
+        return os.path.join(user_data_dir(), "dmf")
+
+    def dmf_python(self):
+        return dmf.find_dmf_python(self.dmf_dir())
+
+    def _dmf_status(self):
+        p = self.dmf_python()
+        self.dmf_lbl.setText("✓ installed" if p else "not installed – click to install")
+        self.dmf_lbl.setStyleSheet("color: #2a8a2a" if p else "color: #b05000")
+        self.dmf_lbl.setToolTip(p or dmf.REFERENCE)
+
+    def dmf_settings(self):
+        f = self.f
+        return dmf.DMFSettings(nmove=f["dmf_nmove"].value(), beta=f["dmf_beta"].value(),
+                               tol=f["dmf_tol"].currentText(), update_teval=f["dmf_teval"].isChecked())
+
+    def install_dmf(self):
+        if self.worker and self.worker.isRunning():
+            return
+        if self.dmf_python() and QMessageBox.question(
+                self, "DMF", "PyDMF is installed. Install it again (repair)?") != QMessageBox.Yes:
+            return
+        if not self.dmf_python() and QMessageBox.question(
+                self, "Install DMF",
+                "Direct MaxFlux needs PyDMF and the IPOPT optimizer (cyipopt), which only comes from conda-forge.\n\n"
+                f"Mol3D Bridge downloads micromamba (checksum-checked) and installs Python 3.12, ASE, cyipopt and "
+                f"PyDMF {dmf.PYDMF_VERSION} into its own folder:\n{self.dmf_dir()}\n\nAbout 300 MB, a few minutes. "
+                "Nothing else on this PC is changed.\n\nInstall now?") != QMessageBox.Yes:
+            return
+        import shutil
+        shutil.rmtree(dmf.env_dir(self.dmf_dir()), ignore_errors=True)
+        try:
+            os.remove(os.path.join(self.dmf_dir(), "READY"))
+        except OSError:
+            pass
+        self.log.clear()
+        self.tabs.setCurrentIndex(1)
+        self.run_btn.setEnabled(False)
+        w = StreamWorker(lambda progress, cancel: dmf.install(self.dmf_dir(), progress, cancel))
+        w.setParent(self)
+        w.frame.connect(lambda line: self.pending.append(line))
+        w.done.connect(lambda _: (self._end(), self._dmf_status(),
+                                  self.statusBar().showMessage("PyDMF installed – DMF is ready.")))
+        w.failed.connect(lambda msg: (self._end(), self._dmf_status(),
+                                      msg and self.error(f"PyDMF could not be installed:\n{msg}")))
+        self.worker = w
+        self.stop_btn.setEnabled(True)
+        w.start()
+        self.flush.start()
 
     def _monitor_tab(self):
         w = QWidget()
@@ -990,7 +1093,13 @@ class TSWindow(QMainWindow):
         for k, v in s.__dict__.items():
             if k not in ("charge", "mult"):
                 self.st.setValue(f"ts/{k}", v)
-        self.yaml.setPlainText(ts.yaml_input(s))
+        if "dmf_nmove" in self.f:
+            d = self.dmf_settings()
+            self.st.setValue("ts/dmf_nmove", d.nmove)
+            self.st.setValue("ts/dmf_beta", d.beta)
+            self.st.setValue("ts/dmf_tol", d.tol)
+            self.st.setValue("ts/dmf_teval", d.update_teval)
+        self.yaml.setPlainText(dmf.tsopt_yaml(s) if self.path_method() == "dmf" else ts.yaml_input(s))
 
     # ------------------------------------------------------------------ numbering
     def check_numbering(self):
@@ -1146,9 +1255,16 @@ class TSWindow(QMainWindow):
         xtb = self.main.xtb_settings().path
         if self.settings().calc_type == "xtb" and not xtb:
             return self.error("xtb was not found – set it up in the main window (Calculate ▸ xtb settings…).")
+        use_dmf = self.path_method() == "dmf"
+        dmf_py = self.dmf_python() if use_dmf else None
+        if use_dmf and not dmf_py:
+            self.install_dmf()
+            return
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         self.workdir = os.path.join(user_data_dir(), "ts_runs", f"{stamp}_{core.formula_and_mass(r)[0]}")
         ts.write_inputs(self.workdir, r, p, self.settings(), self.yaml.toPlainText(), xtb)
+        if use_dmf:
+            dmf.write_inputs(self.workdir, self.settings(), self.dmf_settings(), xtb)
         self.react_snapshot, self.prod_snapshot = Chem.Mol(r), Chem.Mol(p)
         self.t_wall = time.time()
         self.saved_dir = ""
@@ -1160,7 +1276,19 @@ class TSWindow(QMainWindow):
         self.tabs.setCurrentIndex(1)
         self.run_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
-        w = StreamWorker(lambda progress, cancel: ts.run_pysis(pysis, self.workdir, xtb, progress, cancel))
+        wd = self.workdir
+
+        def job(progress, cancel):
+            if use_dmf:
+                progress("=== Direct MaxFlux reaction path (PyDMF) ===")
+                rc = dmf.run(dmf_py, wd, progress, cancel)
+                if rc != 0 or not os.path.isfile(os.path.join(wd, "dmf_ts_guess.xyz")):
+                    progress(f"DMF ended with exit code {rc} – no TS guess.")
+                    return rc or 1
+                progress("=== TS optimization, Hessian and IRC from the DMF TS guess (pysisyphus) ===")
+            return ts.run_pysis(pysis, wd, xtb, progress, cancel)
+
+        w = StreamWorker(job)
         w.setParent(self)
         w.frame.connect(lambda line: self.pending.append(line))
         w.done.connect(self._finished)
@@ -1169,7 +1297,7 @@ class TSWindow(QMainWindow):
         w.start()
         self.poll.start()
         self.flush.start()
-        self.statusBar().showMessage(f"pysisyphus running in {self.workdir}")
+        self.statusBar().showMessage(f"{'DMF + ' if use_dmf else ''}pysisyphus running in {self.workdir}")
 
     def stop(self):
         if self.worker and self.worker.isRunning():

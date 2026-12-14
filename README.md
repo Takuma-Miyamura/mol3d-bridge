@@ -169,6 +169,20 @@ packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
 
+## What's new in 1.16.0
+
+- **TS search: Direct MaxFlux (DMF) as an alternative path method** (Calculation tab ▸ *Path method*).
+  PyDMF (Koda & Saito, JCTC 2024) optimizes the whole reaction path at once as a smooth curve, starting from a
+  (correlated) FB-ENM interpolation; its highest point is the TS guess. pysisyphus then refines it exactly as
+  after the growing string: TS optimization, Hessian, IRC and optimization of the IRC ends – same Results tab.
+  Settings: number of path points (nmove), β, tolerance, more points near the barrier top. xtb (GFN2/GFN1/GFN0/
+  GFN-FF, charge, multiplicity, ALPB solvent) gives energies and forces; the path points are computed side by
+  side. The Monitor tab shows the path after every DMF iteration.
+- **One-click installation** (*DMF (PyDMF)…*): PyDMF needs cyipopt, which only comes from conda-forge, so Mol3D
+  Bridge downloads micromamba (checksum-pinned) and installs Python 3.12, ASE, cyipopt and PyDMF 1.2.2 into its
+  own folder (about 300 MB) – nothing else on the PC changes.
+- References: S.-i. Koda, S. Saito, J. Chem. Theory Comput. 20, 2798 (2024); 20, 7176 (2024); 21, 3513 (2025).
+
 ## What's new in 1.15.17
 
 - **`build_windows.bat` checks the download first** and explains problems in plain words instead of a long pip
