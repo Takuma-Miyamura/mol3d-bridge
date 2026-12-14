@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import qcout
+
 HARTREE_TO_KCAL = 627.509
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 ACTIVE = ("PENDING", "RUNNING", "SUBMITTED", "CONFIGURING", "COMPLETING")
@@ -1039,7 +1041,7 @@ class Project:
                f"echo G=$(grep 'GEOMETRY OPTIMIZATION CYCLE' {f} | tail -1 | tr -dc '0-9'); "
                f"echo C=$(grep -c 'HURRAY' {f}); echo N=$(grep -c 'ORCA TERMINATED NORMALLY' {f}); "
                f"echo X=$(grep -c -i -e 'ORCA finished by error' -e 'aborting the run' {f}); "
-               f"echo I=$(grep -c 'imaginary mode' {f}); echo Q=$(grep -c 'VIBRATIONAL FREQUENCIES' {f}); "
+               f"echo I=$({qcout.imag_count_cmd(f, 'ORCA')}); echo Q=$(grep -c 'VIBRATIONAL FREQUENCIES' {f}); "
                f"echo E=$(grep 'FINAL SINGLE POINT ENERGY' {f} | tail -1 | awk '{{print $5}}')")
         rc, out, _ = self.b.run(cmd)
         v = dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
@@ -1051,7 +1053,7 @@ class Project:
             info["stage"] = "ORCA error – see the output"
             info["failed"] = [job["molecule"]]
         elif info["finished"]:
-            info["stage"] = ("optimized" + (f", {info['imag']} imaginary mode(s)" if info["imag"] else
+            info["stage"] = ("optimized" + (f", {info['imag']} imaginary frequenc{'y' if info['imag'] == 1 else 'ies'}" if info["imag"] else
                                             (", true minimum (no imaginary frequency)" if job.get("freq") else "")))
         elif info["converged"]:
             info["stage"] = "optimization converged – frequencies running"
@@ -1071,7 +1073,7 @@ class Project:
                f"echo C=$(grep -c -e 'Optimization completed' -e 'Stationary point found' {f}); "
                f"echo N=$(grep -c 'Normal termination' {f}); echo X=$(grep -c 'Error termination' {f}); "
                f"echo Q=$(grep -c 'Frequencies --' {f}); "
-               f"echo I=$(grep 'Frequencies --' {f} | head -3 | tr -s ' ' | cut -d' ' -f4-6 | tr '\\n' ' '); "
+               f"echo I=$({qcout.imag_count_cmd(f, 'Gaussian')}); "
                f"echo E=$(grep 'SCF Done' {f} | tail -1 | awk '{{print $5}}')")
         rc, out, _ = self.b.run(cmd)
         v = dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
@@ -1080,7 +1082,7 @@ class Project:
                 "freq": int(v.get("Q", "0") or 0) > 0, "failed": [], "negative": [], "totals": {},
                 "not_covered": False, "finished": False, "energy": v.get("E", ""), "imag": 0}
         try:
-            info["imag"] = sum(1 for x in v.get("I", "").split() if float(x) < 0)
+            info["imag"] = int(v.get("I", "0").strip() or 0)
         except ValueError:
             pass
         m = re.findall(r"(-?\d+\.\d+)\s+(-?\d+\.\d+)\s+(YES|NO)", v.get("F", ""))

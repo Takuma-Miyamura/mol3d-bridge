@@ -8,6 +8,7 @@ import re
 import shlex
 import time
 
+from . import qcout
 from .cluster import ACTIVE, ClusterError, NAME_RE
 
 PROGRAMS = ("Gaussian", "ORCA", "ORCA 5")      # ORCA 5: for EPR (runorca504.sh)
@@ -380,7 +381,7 @@ class Calcs:
                 f"echo C=$(grep -c -e 'Optimization completed' -e 'Stationary point found' {f}); "
                 f"echo N=$(grep -c 'Normal termination' {f}); echo X=$(grep -c 'Error termination' {f}); "
                 f"echo L=$(grep -c '^ Leave Link' {f} 2>/dev/null); "
-                f"echo I=$(grep 'Frequencies --' {f} | head -3 | tr -s ' ' | cut -d' ' -f4-6 | tr '\\n' ' '); "
+                f"echo I=$({qcout.imag_count_cmd(f, 'Gaussian')}); "
                 f"echo E=$(grep 'SCF Done' {f} | tail -1 | awk '{{print $5}}'); "
                 f"echo T=$(grep -c 'Excited State ' {f}); echo M=$(grep -c '^ Initial command' {f}); "
                 f"echo R=$(grep -m1 -A3 '^ #' {f} | head -1 | cut -c1-120); "
@@ -391,7 +392,7 @@ class Calcs:
                 f"echo G=$(grep 'GEOMETRY OPTIMIZATION CYCLE' {f} | tail -1 | tr -dc '0-9'); "
                 f"echo C=$(grep -c 'HURRAY' {f}); echo N=$(grep -c 'ORCA TERMINATED NORMALLY' {f}); "
                 f"echo X=$(grep -c -i -e 'ORCA finished by error' -e 'aborting the run' -e 'ORCA TERMINATED ABNORMALLY' {f}); "
-                f"echo I=$(grep -c 'imaginary mode' {f}); "
+                f"echo I=$({qcout.imag_count_cmd(f, 'ORCA')}); "
                 f"echo E=$(grep 'FINAL SINGLE POINT ENERGY' {f} | tail -1 | awk '{{print $5}}'); "
                 f"echo T=$(grep -c '^STATE ' {f}); "
                 f"echo Z=$(grep -i -m1 -B1 -e 'error' -e 'aborting' {f} | grep -v '^--' | tail -1 | cut -c1-200)")
@@ -404,7 +405,7 @@ class Calcs:
                 "steps": num("S"), "converged": num("C") > 0, "message": v.get("Z", "").strip()}
         if job["program"] == "Gaussian":
             try:
-                info["imag"] = sum(1 for x in v.get("I", "").split() if float(x) < 0)
+                info["imag"] = int(v.get("I", "0").strip() or 0)
             except ValueError:
                 pass
             nterm, nlinks = num("N"), max(1, num("M"))
@@ -433,7 +434,7 @@ class Calcs:
             if info["error"]:
                 info["stage"] = "ORCA error"
             elif info["finished"]:
-                info["stage"] = "normal termination" + (f" · {info['imag']} imaginary mode(s)" if info["imag"] else "")
+                info["stage"] = "normal termination" + (f" · {info['imag']} imaginary frequenc{'y' if info['imag'] == 1 else 'ies'}" if info["imag"] else "")
             elif info["converged"]:
                 info["stage"] = "optimization converged – next step running"
             elif cyc:

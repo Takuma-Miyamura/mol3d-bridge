@@ -194,6 +194,15 @@ def sniff_text(head):
     return None
 
 
+def imag_count_cmd(f, prog):
+    """Shell command printing the number of imaginary frequencies in the LAST frequency
+    calculation of an output (a TS optimization with Hessian recalculation prints many)."""
+    if prog == "Gaussian":
+        return ("awk '/Harmonic frequencies \\(cm\\*\\*-1\\)/{n=0} "
+                "/^ +Frequencies -- /{for(i=3;i<=NF;i++) if($i+0<0) n++} END{print n+0}' " + f)
+    return "awk '/VIBRATIONAL FREQUENCIES/{n=0} /imaginary mode/{n++} END{print n+0}' " + f
+
+
 def loads(text, path="output.log", prog=None) -> QCResult:
     prog = prog or sniff_text(text[:60000])
     if prog is None:

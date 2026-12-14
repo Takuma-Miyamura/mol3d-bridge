@@ -169,6 +169,13 @@ packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
 
+## What's new in 1.16.2
+
+- Job progress counted imaginary frequencies over the whole output. An ORCA OptTS that recalculates the
+  Hessian prints a frequency block at every recalculation, so a TS with one imaginary mode was reported as
+  "17 imaginary mode(s)". Now only the last frequency calculation counts (ORCA and Gaussian, in the
+  Jobs tab and in StrainViz/optimization jobs).
+
 ## What's new in 1.16.1
 
 - DMF checked for real (xtb GFN2, PyDMF 1.2.2, cyipopt 1.8 from the one-click installation):
