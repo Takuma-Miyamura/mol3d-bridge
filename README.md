@@ -169,6 +169,15 @@ packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
 
+## What's new in 1.16.3
+
+- DMF on Windows: the TS search could stop right after "Initial path: FB-ENM interpolation" with
+  exit code 3228369023 (0xC06D007F, a DLL of the wrong version). The DMF environment now uses OpenBLAS
+  instead of Intel MKL (also about 600 MB smaller), DMF and pysisyphus no longer see Mol3D Bridge's own
+  DLLs, and the installation ends with a real Ipopt test. An older DMF environment shows
+  "update needed – click to reinstall".
+- Crash exit codes are explained in plain words, and a crash inside DMF prints where it happened.
+
 ## What's new in 1.16.2
 
 - Job progress counted imaginary frequencies over the whole output. An ORCA OptTS that recalculates the

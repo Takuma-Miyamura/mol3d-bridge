@@ -51,6 +51,32 @@ class DMFSettings:
 
 
 # ----------------------------------------------------------------------------- installation
+# Bumped when the environment recipe changes; an older environment is rebuilt by "DMF (PyDMF)…".
+# 2: OpenBLAS instead of MKL (MKL on Windows could crash inside Ipopt with 0xC06D007F when another
+#    libiomp5md/libomp DLL was found first) – also ~600 MB smaller.
+ENV_RECIPE = "2"
+CONDA_PKGS = ["python=3.12", "ase", "cyipopt", "numpy", "scipy", "libblas=*=*openblas", "liblapack=*=*openblas"]
+
+# Small real Ipopt + FB-ENM run, so a broken install is found at install time and not in the middle of a job.
+SELFTEST = (
+    "import faulthandler, os, sys; faulthandler.enable()\n"
+    "import numpy as np, cyipopt, ase\n"
+    "from ase import Atoms\n"
+    "from dmf import interpolate_fbenm\n"
+    "h = [[0.94, 0, 0.38], [-0.47, 0.814, 0.38], [-0.47, -0.814, 0.38]]\n"
+    "a = Atoms('NH3', [[0, 0, 0]] + h)\n"
+    "b = Atoms('NH3', [[0, 0, 0]] + [[x, y, -z] for x, y, z in h])\n"
+    "sys.stdout.flush(); keep = os.dup(1); os.dup2(os.open(os.devnull, os.O_WRONLY), 1)\n"
+    "try:\n"
+    "    ini = interpolate_fbenm([a, b])\n"
+    "finally:\n"
+    "    os.dup2(keep, 1)\n"
+    "z = [im.positions[1, 2] - im.positions[0, 2] for im in ini.images]\n"
+    "assert len(z) > 2 and z[0] * z[-1] < 0, z\n"
+    "print('PyDMF ready – cyipopt', cyipopt.__version__, '– ASE', ase.__version__, '– Python', sys.version.split()[0],"
+    " '– Ipopt test passed (NH3 inversion path)')\n")
+
+
 def env_dir(base_dir):
     return os.path.join(base_dir, "env")
 
@@ -63,7 +89,98 @@ def env_python(base_dir):
 def find_dmf_python(base_dir):
     """The Python of Mol3D Bridge's DMF environment, if it is installed and complete."""
     py = env_python(base_dir)
-    return py if os.path.isfile(py) and os.path.isfile(os.path.join(base_dir, "READY")) else None
+    return py if os.path.isfile(py) and ready_state(base_dir) == "ok" else None
+
+
+def ready_state(base_dir):
+    """'ok', 'old' (installed with an older recipe – needs a rebuild) or 'missing'."""
+    try:
+        with open(os.path.join(base_dir, "READY")) as fh:
+            parts = fh.read().split()
+    except OSError:
+        return "missing"
+    if not os.path.isfile(env_python(base_dir)):
+        return "missing"
+    return "ok" if parts[1:2] == [ENV_RECIPE] else "old"
+
+
+def child_env(python=None, extra=None):
+    """Environment for a child Python (DMF / pysisyphus) that must not see Mol3D Bridge's own DLLs or paths."""
+    e = dict(os.environ)
+    for k in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "CONDA_PREFIX", "QT_PLUGIN_PATH", "QML2_IMPORT_PATH"):
+        e.pop(k, None)
+    own = [os.path.normcase(os.path.abspath(p)) for p in
+           (getattr(sys, "_MEIPASS", None), os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else None)
+           if p]
+    path = [p for p in e.get("PATH", "").split(os.pathsep)
+            if p and not any(os.path.normcase(os.path.abspath(p)).startswith(o) for o in own)]
+    if python:
+        root = os.path.dirname(python) if WIN else os.path.dirname(os.path.dirname(python))
+        first = ([root, os.path.join(root, "Library", "mingw-w64", "bin"), os.path.join(root, "Library", "usr", "bin"),
+                  os.path.join(root, "Library", "bin"), os.path.join(root, "Scripts")] if WIN
+                 else [os.path.join(root, "bin")])
+        path = [p for p in first if os.path.isdir(p)] + path
+        if os.path.isdir(os.path.join(root, "conda-meta")):
+            e["CONDA_PREFIX"] = root
+    e["PATH"] = os.pathsep.join(path)
+    e.update(PYTHONIOENCODING="utf-8", PYTHONUTF8="1", PYTHONUNBUFFERED="1", PYTHONFAULTHANDLER="1",
+             KMP_DUPLICATE_LIB_OK="TRUE")
+    e.update(extra or {})
+    return e
+
+
+class clean_dll_search:
+    """A frozen Windows app has SetDllDirectory(<app folder>); child processes inherit it and could load
+    Mol3D Bridge's DLLs instead of their own. Reset it around Popen."""
+
+    def __enter__(self):
+        self.reset = False
+        if WIN and getattr(sys, "frozen", False):
+            try:
+                import ctypes
+                ctypes.windll.kernel32.SetDllDirectoryW(None)
+                self.reset = True
+            except Exception:  # noqa: BLE001
+                pass
+        return self
+
+    def __exit__(self, *a):
+        if self.reset:
+            try:
+                import ctypes
+                ctypes.windll.kernel32.SetDllDirectoryW(getattr(sys, "_MEIPASS", None))
+            except Exception:  # noqa: BLE001
+                pass
+        return False
+
+
+_WIN_CODES = {
+    0xC06D007E: "a DLL that the program needs was not found",
+    0xC06D007F: "a DLL was found but is the wrong version (procedure not found) – usually another program's "
+                "DLL found first",
+    0xC0000005: "access violation (the program crashed)",
+    0xC00000FD: "stack overflow",
+    0xC0000135: "a DLL that the program needs was not found",
+    0xC0000139: "a DLL entry point was not found (wrong DLL version)",
+    0xC0000409: "the program stopped itself after an internal error",
+    0xC000001D: "illegal instruction (built for a newer CPU)",
+}
+
+
+def explain_exit(rc):
+    """'exit code 3228369023 (0xC06D007F: …)' – readable text for Windows crash codes."""
+    if rc is None:
+        return "no exit code"
+    u = rc & 0xFFFFFFFF
+    if u in _WIN_CODES:
+        return f"exit code {rc} (0x{u:08X}: {_WIN_CODES[u]})"
+    if rc < 0 and not WIN:
+        import signal
+        try:
+            return f"exit code {rc} ({signal.Signals(-rc).name})"
+        except ValueError:
+            pass
+    return f"exit code {rc}"
 
 
 def _key():
@@ -75,15 +192,13 @@ def _key():
     return "linux"
 
 
-def _stream(cmd, progress, cancel, env=None, cwd=None):
-    e = dict(os.environ)
-    for k in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "CONDA_PREFIX"):
-        e.pop(k, None)
-    e.update(PYTHONIOENCODING="utf-8", PYTHONUTF8="1", PIP_NO_INPUT="1", PIP_DISABLE_PIP_VERSION_CHECK="1",
-             PYTHONUNBUFFERED="1")
+def _stream(cmd, progress, cancel, env=None, cwd=None, python=None):
+    e = child_env(python, dict(PIP_NO_INPUT="1", PIP_DISABLE_PIP_VERSION_CHECK="1"))
+    e.pop("CONDA_PREFIX", None) if python is None else None
     e.update(env or {})
-    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=e, text=True,
-                            encoding="utf-8", errors="replace", bufsize=1, **_NOWIN)
+    with clean_dll_search():
+        proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=e, text=True,
+                                encoding="utf-8", errors="replace", bufsize=1, **_NOWIN)
     out = []
     for line in proc.stdout:
         out.append(line)
@@ -96,7 +211,7 @@ def _stream(cmd, progress, cancel, env=None, cwd=None):
     rc = proc.wait()
     if rc != 0:
         tail = "".join(out[-8:]).strip()
-        raise RuntimeError(f"'{os.path.basename(cmd[0])} {' '.join(cmd[1:3])}' failed (exit code {rc}).\n{tail}")
+        raise RuntimeError(f"'{os.path.basename(cmd[0])} {' '.join(cmd[1:3])}' failed ({explain_exit(rc)}).\n{tail}")
 
 
 def install(base_dir, progress=None, cancel=None):
@@ -123,19 +238,29 @@ def install(base_dir, progress=None, cancel=None):
     root = os.path.join(base_dir, "mamba")
     env = env_dir(base_dir)
     menv = {"MAMBA_ROOT_PREFIX": root}
+    if os.path.isdir(env) and ready_state(base_dir) != "ok":
+        if progress:
+            progress("Removing the old DMF environment (it is rebuilt with OpenBLAS) …")
+        import shutil
+        try:
+            os.remove(os.path.join(base_dir, "READY"))
+        except OSError:
+            pass
+        shutil.rmtree(env, ignore_errors=True)
     if not os.path.isfile(env_python(base_dir)):
         if progress:
-            progress("Installing Python 3.12, ASE and cyipopt from conda-forge (a few minutes) …")
-        _stream([mm, "create", "-y", "-p", env, "-c", "conda-forge", "--override-channels",
-                 "python=3.12", "ase", "cyipopt", "numpy", "scipy"], progress, cancel, menv)
+            progress("Installing Python 3.12, ASE and cyipopt (OpenBLAS) from conda-forge (a few minutes) …")
+        _stream([mm, "create", "-y", "-p", env, "-c", "conda-forge", "--override-channels"] + CONDA_PKGS,
+                progress, cancel, menv)
     py = env_python(base_dir)
     if progress:
         progress(f"Installing PyDMF {PYDMF_VERSION} …")
-    _stream([py, "-m", "pip", "install", f"pydmf=={PYDMF_VERSION}"], progress, cancel)
-    _stream([py, "-c", "import dmf, cyipopt, ase, sys; print('PyDMF ready – cyipopt', cyipopt.__version__, "
-             "'– ASE', ase.__version__, '– Python', sys.version.split()[0])"], progress, cancel)
+    _stream([py, "-m", "pip", "install", f"pydmf=={PYDMF_VERSION}"], progress, cancel, python=py)
+    if progress:
+        progress("Testing Ipopt and the FB-ENM interpolation …")
+    _stream([py, "-c", SELFTEST], progress, cancel, python=py, cwd=base_dir)
     with open(os.path.join(base_dir, "READY"), "w") as fh:
-        fh.write(PYDMF_VERSION + "\n")
+        fh.write(f"{PYDMF_VERSION} {ENV_RECIPE}\n")
     try:                                   # package caches are not needed any more
         import shutil
         shutil.rmtree(os.path.join(root, "pkgs"), ignore_errors=True)
@@ -147,6 +272,7 @@ def install(base_dir, progress=None, cancel=None):
 # ----------------------------------------------------------------------------- the run script
 SCRIPT = r'''# Written by Mol3D Bridge: Direct MaxFlux (PyDMF) reaction path with xtb energies and forces.
 # Koda & Saito, J. Chem. Theory Comput. 20, 2798 (2024); FB-ENM: 20, 7176 (2024); 21, 3513 (2025).
+import faulthandler
 import json
 import os
 import shutil
@@ -154,6 +280,18 @@ import subprocess
 import sys
 import tempfile
 import time
+
+faulthandler.enable()                      # a crash inside a DLL prints where it happened
+if os.name == "nt":                        # use this environment's own DLLs only
+    try:
+        import ctypes
+        ctypes.windll.kernel32.SetDllDirectoryW(None)
+    except Exception:  # noqa: BLE001
+        pass
+    for _d in ("Library/bin", "Library/mingw-w64/bin", ""):
+        _p = os.path.join(sys.prefix, _d)
+        if os.path.isdir(_p):
+            os.add_dll_directory(_p)
 
 import numpy as np
 from ase.calculators.calculator import Calculator, all_changes
@@ -341,11 +479,11 @@ def write_inputs(workdir, s, d: DMFSettings, xtb_path):
 
 def run(python, workdir, progress=None, cancel=None):
     """Run dmf_run.py; the output also goes to dmf.log. Returns the exit code."""
-    env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
-    for k in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV"):
-        env.pop(k, None)
-    proc = subprocess.Popen([python, "dmf_run.py"], cwd=workdir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            env=env, text=True, encoding="utf-8", errors="replace", bufsize=1, **_NOWIN)
+    env = child_env(python)
+    with clean_dll_search():
+        proc = subprocess.Popen([python, "-X", "faulthandler", "dmf_run.py"], cwd=workdir, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, env=env, text=True, encoding="utf-8", errors="replace",
+                                bufsize=1, **_NOWIN)
     with open(os.path.join(workdir, "dmf.log"), "w", encoding="utf-8") as logf:
         for line in proc.stdout:
             logf.write(line)

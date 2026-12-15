@@ -926,7 +926,9 @@ class TSWindow(QMainWindow):
 
     def _dmf_status(self):
         p = self.dmf_python()
-        self.dmf_lbl.setText("✓ installed" if p else "not installed – click to install")
+        old = not p and dmf.ready_state(self.dmf_dir()) == "old"
+        self.dmf_lbl.setText("✓ installed" if p else ("update needed – click to reinstall" if old
+                                                      else "not installed – click to install"))
         self.dmf_lbl.setStyleSheet("color: #2a8a2a" if p else "color: #b05000")
         self.dmf_lbl.setToolTip(p or dmf.REFERENCE)
 
@@ -1283,7 +1285,9 @@ class TSWindow(QMainWindow):
                 progress("=== Direct MaxFlux reaction path (PyDMF) ===")
                 rc = dmf.run(dmf_py, wd, progress, cancel)
                 if rc != 0 or not os.path.isfile(os.path.join(wd, "dmf_ts_guess.xyz")):
-                    progress(f"DMF ended with exit code {rc} – no TS guess.")
+                    progress(f"DMF ended with {dmf.explain_exit(rc)} – no TS guess." + (
+                        " Click “DMF (PyDMF)…” to reinstall the DMF environment (now with OpenBLAS)."
+                        if (rc & 0xFFFFFFFF) >= 0xC0000000 else ""))
                     return rc or 1
                 progress("=== TS optimization, Hessian and IRC from the DMF TS guess (pysisyphus) ===")
             return ts.run_pysis(pysis, wd, xtb, progress, cancel)

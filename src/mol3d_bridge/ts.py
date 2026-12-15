@@ -668,8 +668,10 @@ def run_pysis(pysis: str, workdir: str, xtb_path: str = "", progress=None, cance
     kw = {}
     if sys.platform.startswith("win"):
         kw["creationflags"] = 0x08000000
-    proc = subprocess.Popen(cmd, cwd=workdir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            env=env, bufsize=1, text=True, encoding="utf-8", errors="replace", **kw)
+    from .dmf import clean_dll_search
+    with clean_dll_search():
+        proc = subprocess.Popen(cmd, cwd=workdir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                env=env, bufsize=1, text=True, encoding="utf-8", errors="replace", **kw)
     log = open(os.path.join(workdir, "pysis.log"), "w", encoding="utf-8")
     try:
         for line in proc.stdout:

@@ -38,3 +38,23 @@ def test_dmf_guess_is_a_ts_result(tmp_path):
     r = ts.collect_results(str(tmp_path), m)
     assert r.ts is not None and r.files["ts"] == "dmf_ts_guess.xyz" and abs(r.energies["ts"] + 154.123456789) < 1e-6
     assert ts.current_stage(str(tmp_path))[0] == "tsopt"
+
+
+def test_env_recipe_and_exit_codes(tmp_path):
+    """1.16.3: an environment from an older recipe (MKL) is flagged for rebuild; Windows crash codes are explained."""
+    import os
+    from mol3d_bridge import dmf
+    base = tmp_path / "dmf"
+    py = dmf.env_python(str(base))
+    os.makedirs(os.path.dirname(py))
+    open(py, "w").close()
+    assert dmf.ready_state(str(base)) == "missing"
+    (base / "READY").write_text("1.2.2\n")
+    assert dmf.ready_state(str(base)) == "old" and dmf.find_dmf_python(str(base)) is None
+    (base / "READY").write_text(f"1.2.2 {dmf.ENV_RECIPE}\n")
+    assert dmf.ready_state(str(base)) == "ok" and dmf.find_dmf_python(str(base)) == py
+    assert "0xC06D007F" in dmf.explain_exit(3228369023)
+    assert "openblas" in " ".join(dmf.CONDA_PKGS)
+    e = dmf.child_env(py)
+    assert e["PATH"].split(os.pathsep)[0].startswith(str(base)) and "PYTHONHOME" not in e
+    assert "faulthandler.enable()" in dmf.SCRIPT
