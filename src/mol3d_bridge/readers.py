@@ -338,7 +338,7 @@ def read_xyz(path) -> Structure:
             break                                  # a different molecule: stop
         frames.append(np.array(xyz))
         m = re.search(r"(?:E\s*=?|energy[:=]?)\s*(-?\d+\.\d+)", comment, re.I) or \
-            re.match(r"^\s*(-?\d+\.\d{4,})\s*$", comment)
+            re.match(r"^\s*(-?\d+\.\d{4,})\s*,?\s*$", comment)
         energies.append(float(m.group(1)) if m else None)
         i += 2 + n
     if not frames:

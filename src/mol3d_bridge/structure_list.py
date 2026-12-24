@@ -23,7 +23,7 @@ from . import core
 
 KCAL = core.KCAL_PER_EH
 COLS = ["Name", "Formula", "Charge / mult.", "Method", "E (Eh)", "ΔE (kcal/mol)", "Note"]
-QC = ("xtb", "GFN", "ORCA", "Gaussian", "DFT", "HF")     # energies in Eh; force fields only in kcal/mol
+QC = ("xtb", "GFN", "ORCA", "Gaussian", "DFT", "HF", "(Eh)")     # energies in Eh; force fields only in kcal/mol
 
 
 def is_qc(method: str) -> bool:
@@ -86,6 +86,36 @@ def make_row(mol, conf_id, name, e_kcal, method, note="", charge=None, mult=None
                 note=note, molblock=Chem.MolToMolBlock(m, kekulize=False), added=time.strftime("%Y-%m-%d %H:%M"))
 
 
+class _RowTable(QTableWidget):
+    """Table whose rows are reordered by drag and drop (whole rows, the data list follows)."""
+
+    def __init__(self, owner, *a):
+        super().__init__(*a)
+        self.owner = owner
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
+        self.setDragDropOverwriteMode(False)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.InternalMove)
+        self.setDefaultDropAction(Qt.MoveAction)
+
+    def dropEvent(self, e):
+        if e.source() is not self:
+            return super().dropEvent(e)
+        pos = e.position().toPoint() if hasattr(e, "position") else e.pos()
+        target = self.rowAt(pos.y())
+        if target < 0:
+            target = self.rowCount()
+        else:
+            r = self.visualRect(self.model().index(target, 0))
+            if pos.y() > r.center().y():
+                target += 1
+        e.setDropAction(Qt.IgnoreAction)          # we move the data ourselves (no cell overwriting)
+        e.accept()
+        self.owner.move_rows(sorted({ix.row() for ix in self.selectionModel().selectedRows()}), target)
+
+
 class StructureList(QDockWidget):
     def __init__(self, main):
         super().__init__("Structure list", main)
@@ -132,7 +162,7 @@ class StructureList(QDockWidget):
         btn("Export ▾", "Copy or save the table and geometries", None, em)
         bar.addStretch(1)
         lay.addLayout(bar)
-        self.tbl = QTableWidget(0, len(COLS))
+        self.tbl = _RowTable(self, 0, len(COLS))
         self.tbl.setHorizontalHeaderLabels(COLS)
         self.tbl.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.tbl.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed |
@@ -144,8 +174,12 @@ class StructureList(QDockWidget):
         self.tbl.itemChanged.connect(self._edited)
         self.tbl.cellDoubleClicked.connect(lambda r, c: c not in (0, 6) and self.show_row(r))
         lay.addWidget(self.tbl, 1)
-        self.info = QLabel("Name and Note are editable (double-click). ΔE is relative to the lowest row with the "
-                           "same method. Click a column title to sort.")
+        from PySide6.QtGui import QKeySequence, QShortcut
+        for keys, d in (("Alt+Up", -1), ("Alt+Down", 1)):
+            sc = QShortcut(QKeySequence(keys), self.tbl)
+            sc.setContext(Qt.WidgetWithChildrenShortcut)
+            sc.activated.connect(lambda d=d: self.nudge(d))
+        self.info = QLabel("")
         self.info.setWordWrap(True)
         self.info.setStyleSheet("color: gray")
         lay.addWidget(self.info)
@@ -203,8 +237,9 @@ class StructureList(QDockWidget):
             self.info.setText("ΔE is relative to the lowest row of the same molecule (formula) and method – "
                               "several molecules are in the list, each has its own 0.00.")
         else:
-            self.info.setText("Name and Note are editable (double-click). ΔE is relative to the lowest row with "
-                              "the same method. Click a column title to sort.")
+            self.info.setText("Drag rows to reorder (or Alt+↑ / Alt+↓). Name and Note: double-click to edit. ΔE is "
+                              "relative to the lowest row of the same molecule and method. Click a column title "
+                              "to sort.")
 
     def _edited(self, it):
         r = self.rows[it.row()]
@@ -232,6 +267,31 @@ class StructureList(QDockWidget):
         self.refresh()
         self.save()
 
+    def move_rows(self, rows, target):
+        """Move the rows (indices) so that they start before `target` (index in the old order)."""
+        if not rows:
+            return
+        moving = [self.rows[i] for i in rows]
+        keep = [r for i, r in enumerate(self.rows) if i not in rows]
+        t = target - sum(1 for i in rows if i < target)
+        self.rows = keep[:t] + moving + keep[t:]
+        self.refresh()
+        self.save()
+        sm = self.tbl.selectionModel()
+        self.tbl.clearSelection()
+        for k in range(t, t + len(moving)):
+            self.tbl.selectRow(k) if k == t else sm.select(self.tbl.model().index(k, 0),
+                                                           sm.Select | sm.Rows)
+
+    def nudge(self, d):
+        rows = self.selected()
+        if not rows:
+            return
+        if d < 0 and rows[0] > 0:
+            self.move_rows(rows, rows[0] - 1)
+        elif d > 0 and rows[-1] < len(self.rows) - 1:
+            self.move_rows(rows, rows[-1] + 2)
+
     def selected(self):
         return sorted({ix.row() for ix in self.tbl.selectionModel().selectedRows()})
 
@@ -243,6 +303,9 @@ class StructureList(QDockWidget):
         ch, mu = core.default_charge_mult(m.mol)
         if cid < len(m.energies) and not math.isnan(m.energies[cid]) and m.emeth[cid]:
             meth = m.emeth[cid]
+            ext = getattr(m, "ext_spin", None)
+            if ext and ext[0] is m.mol:
+                return m.energies[cid], meth, ext[1], ext[2]
             if core.is_xtb(meth):
                 st = m.xtb_settings()
                 ch = ch if st.charge is None else st.charge
@@ -269,6 +332,9 @@ class StructureList(QDockWidget):
         base = p.r.name if p is not None and p.isVisible() and p.r is not None and e is not None and \
             meth and not meth.startswith(("MMFF", "UFF")) and meth == self._panel_method(p) else "structure"
         name = f"{base} {n}" if base == "structure" else f"{base} – step {p.frame + 1}"
+        ln = getattr(m, "loaded_name", None)
+        if base == "structure" and ln and ln[0] is m.mol:
+            name = f"{ln[1]} ({n})"
         self.rows.append(make_row(m.mol, m.view.conf_id, name, e, meth or "–",
                                   "" if e is not None else "no energy yet – minimize or use xtb ▾", ch, mu))
         self.refresh()

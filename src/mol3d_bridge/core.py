@@ -1481,7 +1481,7 @@ def apply_positions(mol: Chem.Mol, conf_id: int, pos: np.ndarray):
 def format_energy(e_kcal: float, method: str) -> str:
     if e_kcal is None or math.isnan(e_kcal):
         return "–"
-    if is_xtb(method):
+    if is_xtb(method) or "(Eh)" in (method or "") or method.startswith(("ORCA", "Gaussian")):
         return f"{e_kcal / KCAL_PER_EH:.6f} Eh"
     return f"{e_kcal:.3f} kcal/mol"
 

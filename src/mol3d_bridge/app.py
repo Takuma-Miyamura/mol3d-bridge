@@ -1666,6 +1666,9 @@ class Main(QMainWindow):
         cm = mb.addMenu("&Calculate")
         self.a_min = self.act("&Minimize from current geometry (incl. your edits)", self.minimize, "Ctrl+M", cm,
                               "Minimization (selected method) starting from the structure as it is now")
+        self.a_sp = self.act("&Single point energy (current geometry)", self.single_point, "Ctrl+Shift+M", cm,
+                             "Energy of the geometry on screen with the selected method – nothing moves. "
+                             "GFN2-xTB / GFN-FF use the toolbar charge and multiplicity.")
         self.a_stop = self.act("&Stop / skip animation", self.stop_anim, "Esc", cm)
         self.a_stop.setEnabled(False)
         self.a_opt = self.act("Re&build 3D from the drawing (not minimized)", self.preoptimize, "Ctrl+B", cm,
@@ -1838,6 +1841,7 @@ class Main(QMainWindow):
         tb.addAction(self.a_builder); self.a_builder.setIconText("✚ Builder")
         tb.addSeparator()
         tb.addAction(self.a_min); self.a_min.setIconText("Minimize")
+        tb.addAction(self.a_sp); self.a_sp.setIconText("Single point")
         tb.addAction(self.a_stop); self.a_stop.setIconText("■ Stop")
         tb.addAction(self.a_opt); self.a_opt.setIconText("Rebuild")
         tb.addAction(self.a_conf); self.a_conf.setIconText("Conformers…")
@@ -2018,7 +2022,7 @@ class Main(QMainWindow):
             a.setChecked(a.text() == t)
 
     def busy(self, on, msg=""):
-        for a in (self.a_paste, self.a_opt, self.a_min, self.a_conf, self.a_refine):
+        for a in (self.a_paste, self.a_opt, self.a_min, self.a_sp, self.a_conf, self.a_refine):
             a.setEnabled(not on)
         if on:
             QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -2250,6 +2254,33 @@ class Main(QMainWindow):
             return
         self.accept_structure(m, os.path.basename(path),
                               keep_coords=low.endswith((".xyz", ".pdb", ".mol2", ".wfn", ".wfx", ".hess")))
+        if low.endswith(".xyz") and self.mol is not None:
+            self._energy_from_xyz(path)
+
+    def _energy_from_xyz(self, path):
+        """Single-frame .xyz with an energy in the comment line (xtb, pysisyphus, ORCA, Mol3D Bridge …)."""
+        try:
+            from . import readers
+            s = readers.read_xyz(path)
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                fh.readline()
+                com = fh.readline()
+        except Exception:  # noqa: BLE001
+            return
+        e = s.energies[0] if s.energies else None
+        if e is None or self.mol.GetNumAtoms() != len(s.symbols):
+            return
+        low = com.lower()
+        meth = ("GFN-FF" if "gfnff" in low or "gfn-ff" in low else "GFN2-xTB") if ("xtb" in low or "gfn" in low) \
+            else "energy from file (Eh)"
+        d = os.path.dirname(os.path.abspath(path))
+        if meth.startswith("energy") and os.path.isfile(os.path.join(d, "ts.yaml")):
+            meth = "GFN2-xTB"                                  # pysisyphus + xtb run of Mol3D Bridge
+        self.energies = [e * core.KCAL_PER_EH] * self.mol.GetNumConformers()
+        self.emeth = [meth] * self.mol.GetNumConformers()
+        self.show_model(keep_view=True, conf=0)
+        self.statusBar().showMessage(f"Loaded {os.path.basename(path)} – E = {e:.8f} Eh ({meth}) from the "
+                                     "comment line.", 15000)
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
@@ -2490,6 +2521,49 @@ class Main(QMainWindow):
 
     def xtb_dialog(self):
         XtbDialog(self).exec()
+
+    def single_point(self):
+        """Energy of the current geometry with the toolbar method (force field, GFN2-xTB or GFN-FF)."""
+        if not self.need_mol() or self.anim is not None or (self.worker and self.worker.isRunning()):
+            return
+        method, cid = self.ff(), self.view.conf_id
+        mol = Chem.Mol(self.mol)
+        if self.view.positions() is not None:
+            core.apply_positions(mol, cid, self.view.positions())
+
+        def store(e_kcal, ch=None, mu=None):
+            n = self.mol.GetNumConformers()
+            if len(self.energies) != n:
+                self.energies, self.emeth = [float("nan")] * n, [""] * n
+            self.energies[cid], self.emeth[cid] = e_kcal, method
+            self.ext_spin = (self.mol, ch, mu) if ch is not None else None
+            self.show_model(keep_view=True, conf=cid)
+            extra = f" (charge {ch}, multiplicity {mu})" if ch is not None else ""
+            self.statusBar().showMessage(f"Single point {method}{extra}: E = {core.format_energy(e_kcal, method)}",
+                                         30000)
+
+        if not core.is_xtb(method):
+            e = core.single_point(mol, cid, method)
+            if math.isnan(e):
+                return self.error(f"{method} has no parameters for this structure.")
+            return store(e)
+        st = self.xtb_settings()
+        if not st.path:
+            return self.xtb_dialog()
+        ch0, mu0 = core.default_charge_mult(mol)
+        ch = ch0 if st.charge is None else st.charge
+        mu = mu0 if st.uhf is None else st.uhf + 1
+
+        def fn(progress, cancel):
+            return core.xtb_energy(mol, cid, method, st)
+
+        w = StreamWorker(fn)
+        w.setParent(self)
+        w.done.connect(lambda e: (self.busy(False), store(e * core.KCAL_PER_EH, ch, mu)))
+        w.failed.connect(lambda e: (self.busy(False), e and self.error(e)))
+        self.worker = w
+        self.busy(True, f"Single point with {method}…")
+        w.start()
 
     def xtb_scan(self):
         if not self.need_mol():
@@ -3235,14 +3309,21 @@ class Main(QMainWindow):
         self.statusBar().showMessage(f"{os.path.basename(path)}: geometry only – for orbitals open "
                                      f"{os.path.basename(base)}.molden.input (made with every ORCA job).", 20000)
 
-    def load_external_3d(self, mol, origin):
-        """Show a ready 3D structure (e.g. a TS) as it is – no sanitizing, no rebuilding."""
+    def load_external_3d(self, mol, origin, energy_eh=None, method="", charge=None, mult=None):
+        """Show a ready 3D structure (e.g. a TS) as it is – no sanitizing, no rebuilding. With energy_eh the
+        energy (and its method, charge, multiplicity) comes along – shown and used by the structure list."""
         self.push_undo()
         self.source = None
-        self.mol, self.energies, self.emeth = mol, [], []
+        has_e = energy_eh is not None and not math.isnan(energy_eh)
+        self.mol = mol
+        self.energies = [energy_eh * core.KCAL_PER_EH] * mol.GetNumConformers() if has_e else []
+        self.emeth = [method or "energy from file (Eh)"] * mol.GetNumConformers() if has_e else []
+        self.ext_spin = (mol, charge, mult) if has_e and charge is not None else None
+        self.loaded_name = (mol, origin)
         self.view.trace = None
         self.show_model()
-        self.statusBar().showMessage(f"Loaded {origin}.")
+        self.statusBar().showMessage(f"Loaded {origin}" + (f" – E = {energy_eh:.8f} Eh ({self.emeth[0]})."
+                                                           if has_e else "."))
 
     def gaussian(self):
         if not self.need_mol():

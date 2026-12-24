@@ -35,3 +35,11 @@ def test_xtb_label():
     st = core.XtbSettings(spinpol=True, solvent="water")
     assert sl.xtb_label("GFN2-xTB", st) == "spGFN2-xTB ALPB(water)"
     assert sl.xtb_label("GFN-FF", core.XtbSettings()) == "GFN-FF"
+
+
+def test_xyz_comment_energy_pysis(tmp_path):
+    """pysisyphus writes '  -131.77981821 , ' as the comment line of ts_opt.xyz."""
+    from mol3d_bridge import readers
+    p = tmp_path / "ts_opt.xyz"
+    p.write_text("3\n       -76.12345678 , \nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n")
+    assert readers.read_xyz(str(p)).energies == [-76.12345678]

@@ -169,6 +169,17 @@ packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
 
+## What's new in 1.18.1
+
+- **Energies come along** – “Open in main window” from the TS search results (TS, minima) brings the energy,
+  method, charge and multiplicity; opening an .xyz file reads the energy from its comment line (xtb,
+  pysisyphus `ts_opt.xyz`, …); the step shown in the Calculation panel is the main window's energy. The
+  structure list then stores it with + Add current.
+- **Structure list: reorder rows freely** – drag rows (one or several) to a new place, or Alt+↑ / Alt+↓.
+- **Single point energy** – Calculate ▸ Single point energy (Ctrl+Shift+M) and a “Single point” button next to
+  Minimize: energy of the geometry on screen with the toolbar method (force field, GFN2-xTB or GFN-FF with
+  the toolbar charge / multiplicity); nothing moves.
+
 ## What's new in 1.18.0
 
 - **Charge and multiplicity for xtb everywhere** – with GFN2-xTB or GFN-FF chosen, the main toolbar shows

@@ -384,8 +384,12 @@ class ResultPane(QWidget):
         lay.addWidget(self.view, 1)
         lay.addLayout(row)
 
-    def set_result(self, mol, text, frames=None):
+    energy = None            # Eh, with method / charge / mult – goes along to the main window
+    e_method, e_charge, e_mult = "", None, None
+
+    def set_result(self, mol, text, frames=None, energy=None, method="", charge=None, mult=None):
         self.mol = mol
+        self.energy, self.e_method, self.e_charge, self.e_mult = energy, method, charge, mult
         self.info.setText(text)
         if mol is not None:
             self.view.set_molecule(mol, 0)
@@ -461,7 +465,8 @@ class ResultPane(QWidget):
 
     def to_main(self):
         if self._need():
-            self.win.main.load_external_3d(Chem.Mol(self.mol), self.name)
+            self.win.main.load_external_3d(Chem.Mol(self.mol), self.name, self.energy, self.e_method,
+                                           self.e_charge, self.e_mult)
             self.win.main.raise_()
             self.win.main.activateWindow()
 
@@ -1451,11 +1456,20 @@ class TSWindow(QMainWindow):
             return " · ".join(parts)
 
         irc = [f[0] for f in res.irc_frames]
-        self.res_ts.set_result(res.ts, text("ts", "Transition state"), irc if res.ts is not None else None)
+        s0 = self.settings()
+        lab = {"ff": "GFN-FF", 1: "GFN1-xTB", 2: "GFN2-xTB"}.get(s0.gfn, "GFN2-xTB")
+        sol = getattr(s0, "solvent", "")
+        if sol and sol != "none":
+            lab += f" ALPB({sol})"
+        ek = dict(method=lab, charge=s0.charge, mult=s0.mult)
+        self.res_ts.set_result(res.ts, text("ts", "Transition state"), irc if res.ts is not None else None,
+                               energy=res.energies.get("ts"), **ek)
         rb, pb = ts._bonds(react), ts._bonds(prod)
         self.res_ts.view.extra_bonds = sorted(rb ^ pb)          # forming / breaking bonds, dashed
-        self.res_a.set_result(res.minimum1, text("minimum1", names["minimum1"]))
-        self.res_b.set_result(res.minimum2, text("minimum2", names["minimum2"]))
+        self.res_a.set_result(res.minimum1, text("minimum1", names["minimum1"]), energy=res.energies.get("minimum1"),
+                              **ek)
+        self.res_b.set_result(res.minimum2, text("minimum2", names["minimum2"]), energy=res.energies.get("minimum2"),
+                              **ek)
         self.results.setTabText(1, names["minimum1"])
         self.results.setTabText(2, names["minimum2"])
         for pane in (self.res_ts, self.res_a, self.res_b):

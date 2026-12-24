@@ -615,6 +615,7 @@ class CalcPanel(QDockWidget):
         self._draw_eplot()
         f = self.r.frames[k]
         e = f" · E = {f.energy:.8f} Eh" if f.energy is not None else ""
+        self._energy_to_main(f)
         steps = self._steps()
         vals = getattr(self, "_scan_x", None)
         val = ""
@@ -629,6 +630,18 @@ class CalcPanel(QDockWidget):
         else:
             where = f"step {k + 1} of {len(self.r.frames)}"
         self.main.statusBar().showMessage(f"{self.r.name}: {where}{e}")
+
+    def _energy_to_main(self, f):
+        """The main window shows this step's energy (method, charge, multiplicity) – Single point, the
+        structure list and the status line then know it."""
+        m = self.main
+        if m.mol is None or f.energy is None or m.mol.GetNumAtoms() != len(self.r.symbols):
+            return
+        lab = self.r.method.split(" relaxed scan")[0] if self.r.program == "xtb" else \
+            f"{self.r.program}: {self.r.method[:60]}".strip(": ")
+        n = m.mol.GetNumConformers()
+        m.energies, m.emeth = [f.energy * core.KCAL_PER_EH] * n, [lab] * n
+        m.ext_spin = (m.mol, self.r.charge, self.r.mult)
 
     def _step_selected(self):
         rows = self.step_tbl.selectionModel().selectedRows()
