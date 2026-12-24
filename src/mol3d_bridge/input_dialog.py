@@ -36,7 +36,10 @@ class InputDialog(QDialog):
         self.resize(820, 780)
         self.mol, self.conf_id, self.st = mol, conf_id, settings
         self.templates = I.Templates(settings, P)
-        self._auto_route = True
+        self._auto_route = True          # kept for older callers; the route is always "auto + your edits"
+        self._edits = ([], [])           # (tokens you removed, tokens you added) – survive every rebuild
+        self._last_auto = ""
+        self._typing = False
         self._busy = False
         ch, mu = core.default_charge_mult(mol)
         meta = getattr(parent, "calc_meta", None) or {}
@@ -120,7 +123,13 @@ class InputDialog(QDialog):
         self.extra.setMaximumHeight(70)
         self.route = QLineEdit()
         self.route.setFont(_mono())
-        self.route.setToolTip("Built from the choices above – you may edit it; a new choice above rebuilds it")
+        self.route.setToolTip("Built from the choices above. Your edits are kept: a keyword you delete (e.g. "
+                              "TightSCF) stays deleted and one you add stays added when charge, multiplicity, method "
+                              "or anything else changes. ↺ goes back to the plain built line.")
+        self.b_rebuild = QPushButton("↺")
+        self.b_rebuild.setToolTip("Forget your edits of this line and rebuild it from the choices above")
+        self.b_rebuild.setMaximumWidth(34)
+        self.b_rebuild.clicked.connect(self.reset_route)
         self.notes = QLabel("")
         self.notes.setWordWrap(True)
         self.notes.setStyleSheet("color:#2e6f95")
@@ -176,7 +185,10 @@ class InputDialog(QDialog):
         form.addRow(row)
         form.addRow("Title", self.title)
         form.addRow("Your additions", self.extra)
-        form.addRow("Route (#)" if P == "Gaussian" else "Keywords (!)", self.route)
+        rrow = QHBoxLayout()
+        rrow.addWidget(self.route, 1)
+        rrow.addWidget(self.b_rebuild)
+        form.addRow("Route (#)" if P == "Gaussian" else "Keywords (!)", rrow)
         lay.addLayout(form)
         lay.addWidget(self.notes)
         lay.addWidget(QLabel("Preview (editable):"))
@@ -239,14 +251,34 @@ class InputDialog(QDialog):
                 "irc_points": self.irc.value(), "scan_steps": self.scan_steps.value(),
                 "scan_step": self.scan_step.value(), "nprocs": self.nprocs.value(),
                 "mem": self.mem.text() if self.program == "Gaussian" else self.mem.value(),
-                "extra": self.extra.toPlainText(), "route": None if self._auto_route else self.route.text(),
+                "extra": self.extra.toPlainText(), "route": self.route.text() if any(self._edits) else None,
+                "route_edits": [list(self._edits[0]), list(self._edits[1])],
                 "chk": self.chk.isChecked(), "cas_nel": self.cas_nel.value(), "cas_norb": self.cas_norb.value(),
                 "cas_nroots": self.cas_nroots.value(), "nevpt2": self.nevpt2.isChecked(),
                 "cas_start": self.cas_start.currentData(), "sp_method": self.sp_method.currentText()}
 
+    def template_state(self):
+        """Everything except the structure: also charge, multiplicity, scan atoms and the exact keyword line
+        (the title stays the structure's name – it also names the files)."""
+        d = self.state()
+        d.update(charge=self.charge.value(), mult=self.mult.value(),
+                 scan_atoms=self.scan_atoms.text(), cas_moinp=self.cas_moinp.text(), route=self.route.text(),
+                 route_edits=[list(self._edits[0]), list(self._edits[1])])
+        return d
+
     def apply(self, d):
         self._busy = True
         try:
+            if d.get("charge") is not None:
+                self.charge.setValue(int(d["charge"]))
+            if d.get("mult") is not None:
+                self.mult.setValue(int(d["mult"]))
+            if d.get("title") is not None:
+                self.title.setText(d["title"])
+            if d.get("scan_atoms") is not None:
+                self.scan_atoms.setText(d["scan_atoms"])
+            if d.get("cas_moinp") is not None:
+                self.cas_moinp.setText(d["cas_moinp"])
             if d.get("job"):
                 k = self.job.findData(d["job"])
                 if k >= 0:
@@ -285,10 +317,14 @@ class InputDialog(QDialog):
                 self.chk.setChecked(bool(d["chk"]))
         finally:
             self._busy = False
+        if d.get("route_edits") is not None:
+            self._edits = (list(d["route_edits"][0]), list(d["route_edits"][1]))
+        elif "route" in d:
+            self._edits = ([], [])
         self._components()
-        if d.get("route"):
-            self.route.setText(d["route"])
-            self._route_edited()
+        if d.get("route") and d.get("route_edits") is None:          # older template / last state: exact line
+            self._edits_from(self._last_auto, d["route"])
+            self.refresh()
 
     def apply_defaults(self):
         from .defaults import input_defaults
@@ -336,10 +372,12 @@ class InputDialog(QDialog):
             self.apply(self.templates.all().get(name, {}))
 
     def save_template(self):
-        cur = self.tmpl.currentData() or f"{self.job.currentText().split(' (')[0]} – {self.method.currentText()}"
+        cur = self.tmpl.currentData() or f"{self.job.currentText().split(' (')[0]} – {self.method.currentText()}" + \
+            (f" – mult {self.mult.value()}" if self.mult.value() > 1 else "") + \
+            (f" – charge {self.charge.value():+d}" if self.charge.value() else "")
         name, ok = QInputDialog.getText(self, "Template", "Name of the template (same name = replace):", text=cur)
         if ok and name.strip():
-            self.templates.save(name.strip(), self.state())
+            self.templates.save(name.strip(), self.template_state())
             self._fill_templates(name.strip())
 
     def delete_template(self):
@@ -383,7 +421,6 @@ class InputDialog(QDialog):
             self._busy = True
             self.method.setCurrentText("B3LYP def2-TZVP")
             self._busy = False
-        self._auto_route = True
         self.refresh()
 
     def _scan_default(self, text):
@@ -395,8 +432,37 @@ class InputDialog(QDialog):
             self.scan_step.setValue(defaults[n])
             self.scan_steps.setValue({2: 10, 3: 12, 4: 36}[n])
 
+    @staticmethod
+    def _tok(line):
+        return line.split()
+
+    def _edits_from(self, base, text):
+        """Remember how `text` differs from the built line `base` (tokens removed / added)."""
+        b, t = self._tok(base), self._tok(text)
+        bl, tl = [x.lower() for x in b], [x.lower() for x in t]
+        removed = [x for x in bl if x not in tl and x not in ("!", "#", "#p", "#n", "#t")]
+        added = [x for x in t if x.lower() not in bl]
+        self._edits = (removed, added)
+
+    def with_edits(self, line):
+        rem, add = self._edits
+        if not rem and not add:
+            return line
+        t = [x for x in self._tok(line) if x.lower() not in rem]
+        have = {x.lower() for x in t}
+        t += [x for x in add if x.lower() not in have]
+        return " ".join(t)
+
     def _route_edited(self, *_):
-        self._auto_route = False
+        self._edits_from(self._last_auto, self.route.text())
+        self._typing = True
+        try:
+            self.refresh()
+        finally:
+            self._typing = False
+
+    def reset_route(self):
+        self._edits = ([], [])
         self.refresh()
 
     def _parts(self, mol=None, conf_id=None):
@@ -430,8 +496,7 @@ class InputDialog(QDialog):
         mol = mol if mol is not None else self.mol
         conf_id = self.conf_id if conf_id is None else conf_id
         line, after, notes = self._parts(mol, conf_id)
-        if not self._auto_route and mol is self.mol:
-            line = self.route.text()
+        line = self.with_edits(line)
         extra = self._after(after)
         jobname = name or (os.path.splitext(os.path.basename(path))[0] if path else
                            safe_name(self.title.text() or core.formula_and_mass(mol)[0]))
@@ -459,8 +524,15 @@ class InputDialog(QDialog):
             return
         try:
             line, after, notes = self._parts()
-            if self._auto_route:
-                self.route.setText(line)
+            if self.job.currentData() != "custom":
+                self._last_auto = line
+            if not self._typing:
+                self.route.setText(self.with_edits(line) if self.job.currentData() != "custom" else line)
+            if any(self._edits):
+                rem, add = self._edits
+                notes = list(notes) + ["your keyword edits are kept" +
+                                       (f" (removed: {' '.join(rem)})" if rem else "") +
+                                       (f" (added: {' '.join(add)})" if add else "") + " – ↺ to undo"]
             self.preview.setPlainText(self.text())
             self.notes.setText(" · ".join(notes))
             self.notes.setStyleSheet("color:#2e6f95")

@@ -169,6 +169,15 @@ packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
 
+## What's new in 1.19.1
+
+- **Templates keep everything but the structure** – charge, multiplicity, scan atoms and the exact keyword /
+  route line are saved with the template and restored as they were (only the coordinates and the title,
+  which names the files, come from the structure).
+- **Your keyword edits stay** – a keyword you delete from the ORCA “!” line or the Gaussian route (e.g.
+  TightSCF) stays deleted, and one you add stays added, when charge, multiplicity, method, calculation type or
+  anything else changes; also for “Several structures…”. ↺ next to the line goes back to the plain built line.
+
 ## What's new in 1.19.0
 
 - **Several scan points into the structure list at once** – in the Calculation panel's step list select
