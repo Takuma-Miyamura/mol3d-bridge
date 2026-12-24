@@ -1346,8 +1346,9 @@ class XtbDialog(QDialog):
         self.level.setCurrentText(cur.level)
         self.charge = QSpinBox(); self.charge.setRange(-21, 20); self.charge.setSpecialValueText("auto")
         self.charge.setValue(-21 if cur.charge is None else cur.charge)
-        self.uhf = QSpinBox(); self.uhf.setRange(-1, 20); self.uhf.setSpecialValueText("auto")
-        self.uhf.setValue(-1 if cur.uhf is None else cur.uhf)
+        self.uhf = QSpinBox(); self.uhf.setRange(0, 21); self.uhf.setSpecialValueText("auto")
+        self.uhf.setValue(0 if cur.uhf is None else cur.uhf + 1)
+        self.uhf.setToolTip("Multiplicity 2S+1 (1 singlet, 2 doublet, 3 triplet …); xtb gets --uhf = multiplicity − 1")
 
         form = QFormLayout()
         row = QHBoxLayout(); row.addWidget(self.path, 1); row.addWidget(browse); row.addWidget(self.dl)
@@ -1358,7 +1359,14 @@ class XtbDialog(QDialog):
         form.addRow("Implicit solvent (ALPB)", self.solvent)
         form.addRow("Convergence (--opt)", self.level)
         form.addRow("Charge", self.charge)
-        form.addRow("Unpaired electrons (--uhf)", self.uhf)
+        form.addRow("Multiplicity", self.uhf)
+        self.spinpol = QCheckBox("Spin-polarized GFN2-xTB (spGFN2: --spinpol --tblite) for open-shell states")
+        self.spinpol.setChecked(cur.spinpol)
+        self.spinpol.setToolTip("Plain GFN2-xTB treats open shells restricted, so a triplet always comes out above the "
+                                "singlet. spGFN2-xTB (Neugebauer et al., J. Comput. Chem. 2023, 44, 2120) adds spin "
+                                "polarization for multiplicity > 1 – better singlet–triplet gaps and spin states. "
+                                "Singlets are unchanged (no broken symmetry).")
+        form.addRow("", self.spinpol)
         note = QLabel("GFN2-xTB (Grimme) is a fast semi-empirical method: a few seconds for typical "
                       "organic molecules (< 100 atoms) on a normal PC. GFN-FF is xtb's force field, "
                       "faster still. 'auto' takes charge / spin from the structure. Please cite: "
@@ -1414,7 +1422,10 @@ class XtbDialog(QDialog):
         self.st.setValue("xtb/solvent", self.solvent.currentText())
         self.st.setValue("xtb/level", self.level.currentText())
         self.st.setValue("xtb/charge", "auto" if self.charge.value() == -21 else self.charge.value())
-        self.st.setValue("xtb/uhf", "auto" if self.uhf.value() == -1 else self.uhf.value())
+        self.st.setValue("xtb/uhf", "auto" if self.uhf.value() == 0 else self.uhf.value() - 1)
+        self.st.setValue("xtb/spinpol", self.spinpol.isChecked())
+        if hasattr(self.main, "_sync_xtb_spin"):
+            self.main._sync_xtb_spin()
         self.accept()
 
 
@@ -1489,10 +1500,17 @@ class ScanDialog(QDialog):
         form.addRow("Restraint", self.force)
         xs = main.xtb_settings()
         ch, mu = core.default_charge_mult(main.mol)
-        charge = ch if xs.charge is None else xs.charge
-        mult = mu if xs.uhf is None else xs.uhf + 1
-        self.cond = QLabel(f"charge {charge}, multiplicity {mult}, solvent {xs.solvent}, {xs.threads} threads, "
-                           f"optimization level {xs.level} – change in Calculate ▸ xtb settings…")
+        self.charge = QSpinBox(); self.charge.setRange(-20, 20)
+        self.charge.setValue(ch if xs.charge is None else xs.charge)
+        self.mult = QSpinBox(); self.mult.setRange(1, 21)
+        self.mult.setValue(mu if xs.uhf is None else xs.uhf + 1)
+        self.mult.setToolTip("2S+1: 1 singlet, 2 doublet, 3 triplet … (xtb --uhf = multiplicity − 1)")
+        form.addRow("Charge", self.charge)
+        form.addRow("Multiplicity", self.mult)
+        self.cond = QLabel(f"solvent {xs.solvent}, {xs.threads} threads, optimization level {xs.level} – "
+                           "change in Calculate ▸ xtb settings…" + (
+                               "<br>Spin-polarized GFN2 (spGFN2) is not used for scans: xtb ignores the scan "
+                               "restraint with --tblite, so the scan runs with plain GFN2-xTB." if xs.spinpol else ""))
         self.cond.setWordWrap(True)
         self.cond.setStyleSheet("color: gray")
         form.addRow("", self.cond)
@@ -1515,7 +1533,7 @@ class ScanDialog(QDialog):
         self.st.setValue("scan/method", self.method.currentText())
         self.st.setValue("scan/force", self.force.value())
         return (self.method.currentText(), self.start.value(), self.end.value(), self.points.value(),
-                self.force.value())
+                self.force.value(), self.charge.value(), self.mult.value())
 
 
 # ======================================================================================
@@ -1719,6 +1737,8 @@ class Main(QMainWindow):
                                lambda: self.view.open_look("main window"), "Ctrl+Shift+A", vm,
                                "Chemcraft-like: color of every element, bond color, atom and bond size, how shiny "
                                "and how transparent, background – save looks as templates")
+        self.act("&Structure list (geometries and energies)", self.open_structure_list, "Ctrl+L", vm,
+                 "Scratch list: add the structure on screen with its energy, compare ΔE, copy to Excel")
         vm.addSeparator()
         sg = QActionGroup(self)
         self._style_actions = {}
@@ -1827,6 +1847,17 @@ class Main(QMainWindow):
         self.ffcombo.setCurrentText(cur)
         self.ffcombo.currentTextChanged.connect(self._ff_changed)
         tb.addWidget(self.ffcombo)
+        # charge / multiplicity for GFN2-xTB and GFN-FF (shown when an xtb method is chosen)
+        self.xtb_charge = QSpinBox(); self.xtb_charge.setRange(-21, 20); self.xtb_charge.setSpecialValueText("auto")
+        self.xtb_charge.setToolTip("Charge for xtb ('auto': from the structure)")
+        self.xtb_mult = QSpinBox(); self.xtb_mult.setRange(0, 21); self.xtb_mult.setSpecialValueText("auto")
+        self.xtb_mult.setToolTip("Multiplicity 2S+1 for xtb – 1 singlet, 2 doublet, 3 triplet … "
+                                 "('auto': from the structure's radicals)")
+        self.xtb_spin_actions = [tb.addWidget(QLabel(" Charge ")), tb.addWidget(self.xtb_charge),
+                                 tb.addWidget(QLabel(" Mult. ")), tb.addWidget(self.xtb_mult)]
+        self.xtb_charge.valueChanged.connect(self._xtb_spin_edited)
+        self.xtb_mult.valueChanged.connect(self._xtb_spin_edited)
+        self._sync_xtb_spin()
         tb.addWidget(QLabel("  Conformer "))
         self.confcombo = QComboBox(); self.confcombo.setMinimumWidth(200)
         self.confcombo.currentIndexChanged.connect(self.pick_conf)
@@ -1905,6 +1936,8 @@ class Main(QMainWindow):
         btn("EDDB…", "Electron density of delocalized bonds, computed on this PC (runEDDB)", self.open_eddb)
         btn("TS search…", "Transition-state search on this PC: reactant + product → growing string → TS → IRC "
             "(Ctrl+T)", self.open_ts)
+        btn("Structure list", "Scratch list of geometries and energies – add the structure on screen, compare "
+            "ΔE, recompute all rows with xtb, copy to Excel (Ctrl+L)", self.open_structure_list)
         am = QMenu(self)
         am.addAction("Host–guest binding (dock, counterpoise ΔE)…", self.open_hostguest)
         am.addAction("Diradical character (y0, unpaired electrons)…", self.open_diradical)
@@ -1953,8 +1986,34 @@ class Main(QMainWindow):
         self._ensure_e()
         self.energies[cid], self.emeth[cid] = e, method
 
+    def _sync_xtb_spin(self):
+        """Toolbar charge / multiplicity ← xtb settings; visible only for GFN2-xTB / GFN-FF."""
+        if not hasattr(self, "xtb_mult"):
+            return
+        ch, uhf = self.st.value("xtb/charge", "auto"), self.st.value("xtb/uhf", "auto")
+        for w, v in ((self.xtb_charge, -21 if ch in ("auto", None, "") else int(ch)),
+                     (self.xtb_mult, 0 if uhf in ("auto", None, "") else int(uhf) + 1)):
+            w.blockSignals(True)
+            w.setValue(v)
+            w.blockSignals(False)
+        on = core.is_xtb(self.ffcombo.currentText()) if hasattr(self, "ffcombo") else False
+        for a in self.xtb_spin_actions:
+            a.setVisible(on)
+
+    def _xtb_spin_edited(self, *_):
+        c, m = self.xtb_charge.value(), self.xtb_mult.value()
+        self.st.setValue("xtb/charge", "auto" if c == -21 else c)
+        self.st.setValue("xtb/uhf", "auto" if m == 0 else m - 1)
+        if self.mol is not None and m:
+            ne = sum(a.GetAtomicNum() for a in self.mol.GetAtoms()) - (
+                core.default_charge_mult(self.mol)[0] if c == -21 else c)
+            if (ne + m - 1) % 2:
+                self.statusBar().showMessage(f"Multiplicity {m} does not fit {ne} electrons "
+                                             f"(even electrons → odd multiplicity).", 8000)
+
     def _ff_changed(self, t):
         self.st.setValue("ff", t)
+        self._sync_xtb_spin()
         for a in self.ffgroup.actions():
             a.setChecked(a.text() == t)
 
@@ -2426,7 +2485,8 @@ class Main(QMainWindow):
             level=self.st.value("xtb/level", "normal"),
             threads=int(self.st.value("xtb/threads", min(4, os.cpu_count() or 1))),
             charge=None if ch in ("auto", None, "") else int(ch),
-            uhf=None if uhf in ("auto", None, "") else int(uhf))
+            uhf=None if uhf in ("auto", None, "") else int(uhf),
+            spinpol=self.st.value("xtb/spinpol", False, type=bool))
 
     def xtb_dialog(self):
         XtbDialog(self).exec()
@@ -2444,7 +2504,9 @@ class Main(QMainWindow):
         d = ScanDialog(self, sel)
         if d.exec() != QDialog.Accepted:
             return
-        method, start, end, points, force = d.values()
+        method, start, end, points, force, charge, mult = d.values()
+        import dataclasses
+        st = dataclasses.replace(st, charge=charge, uhf=mult - 1)
         mol = Chem.Mol(self.mol)
         cid = self.view.conf_id
         stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -2454,17 +2516,38 @@ class Main(QMainWindow):
             return core.xtb_scan(mol, cid, method, st, sel, start, end, points, wd, force=force,
                                  progress=progress, cancel=cancel)
 
+        from . import qcout
+        live = qcout.QCResult(os.path.join(wd, "xtb.out"), "xtb", version="running…",
+                              method=f"{method} relaxed scan", symbols=[a.GetSymbol() for a in mol.GetAtoms()],
+                              charge=charge, mult=mult,
+                              scan={"kind": {2: "bond", 3: "angle", 4: "dihedral"}[len(sel)], "atoms": list(sel)})
+
         def step(p):
-            if isinstance(p, tuple):
-                k, n, e = p
-                self.statusBar().showMessage(f"Relaxed scan ({method}): point {k} / {n} done, E = {e:.6f} Eh")
+            if not isinstance(p, tuple):
+                return
+            k, n, e, pos = p
+            self.statusBar().showMessage(f"Relaxed scan ({method}): point {k} / {n} done, E = {e:.6f} Eh")
+            live.frames.append(qcout.Frame(np.asarray(pos), e, None, None, converged=True))
+            live.version = f"running – {k} / {n} points"
+            from .calc_panel import CalcPanel, mol_for
+            panel = getattr(self, "calc_panel", None)
+            if panel is None:
+                panel = self.calc_panel = CalcPanel(self)
+                self.addDockWidget(Qt.RightDockWidgetArea, panel)
+            try:
+                m = mol_for(live)
+            except Exception:  # noqa: BLE001
+                return
+            if k == 1:
+                self.load_external_3d(m, f"relaxed scan ({method}, running)")
+            panel.set_result(live, m)
 
         def done(out):
             self.busy(False)
             self.a_stop.setEnabled(False)
             self.anim = None
             from .calc_panel import open_output
-            open_output(self, out)
+            open_output(self, out, keep_frame=True)
             self.statusBar().showMessage(f"Relaxed scan finished – files in {wd}", 30000)
 
         w = StreamWorker(fn)
@@ -2478,6 +2561,19 @@ class Main(QMainWindow):
         self.busy(True, f"Relaxed scan with {method}: {points} points…")
         self.a_stop.setEnabled(True)
         w.start()
+
+    def open_structure_list(self, add=False):
+        from .structure_list import StructureList
+        if getattr(self, "structure_list", None) is None:
+            self.structure_list = StructureList(self)
+            self.addDockWidget(Qt.RightDockWidgetArea, self.structure_list)
+            p = getattr(self, "calc_panel", None)
+            if p is not None and p.isVisible():
+                self.tabifyDockWidget(p, self.structure_list)
+        self.structure_list.show()
+        self.structure_list.raise_()
+        if add:
+            self.structure_list.add_current()
 
     def ts_from_here(self):
         if not self.need_mol():

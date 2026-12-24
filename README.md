@@ -169,6 +169,24 @@ packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
 
+## What's new in 1.18.0
+
+- **Charge and multiplicity for xtb everywhere** – with GFN2-xTB or GFN-FF chosen, the main toolbar shows
+  Charge and Mult. next to Method; they are used by Minimize, conformer refinement, relaxed scans and the
+  structure list (xtb settings now asks for the multiplicity instead of --uhf). The relaxed-scan window has
+  its own charge / multiplicity.
+- **Spin-polarized GFN2-xTB** (spGFN2, `--spinpol --tblite`) as an option in xtb settings – open-shell states
+  get spin polarization, so singlet–triplet gaps make sense (O₂: triplet 15.8 kcal/mol below the singlet;
+  plain GFN2 puts the singlet 1.7 kcal/mol lower). Not used in relaxed scans or with fixed atoms (xtb then
+  ignores the restraints).
+- **Live energy profile while a relaxed scan runs** – every finished point appears at once in the
+  Calculation panel and in the 3D view.
+- **Structure list** (View ▸ Structure list, Ctrl+L, or the Structure list button): a small table of
+  geometries with charge / multiplicity, method, energy and ΔE (per molecule and method). Add the structure
+  on screen or a calculation step (“→ Structure list”), rename, add notes, sort, show a row again, recompute
+  all rows with the same xtb method (single point or optimization), copy to Excel or save CSV / multi-xyz.
+  Kept until you clear it.
+
 ## What's new in 1.17.0
 
 - **Relaxed scans with xtb on this PC** – Calculate ▸ Relaxed scan with xtb: select 2, 3 or 4 atoms, choose

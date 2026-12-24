@@ -1156,6 +1156,7 @@ class XtbSettings:
     threads: int = 4
     charge: int | None = None  # None = from the structure
     uhf: int | None = None
+    spinpol: bool = False      # spin-polarized GFN2-xTB (spGFN2: --spinpol --tblite), open-shell only
 
 
 def _exe_name():
@@ -1281,12 +1282,15 @@ def xtb_scan(mol: Chem.Mol, conf_id: int, method: str, st: XtbSettings, atoms, s
     """Relaxed scan with xtb (`xtb --opt --input scan.inp`): every point is optimized with the scanned
     coordinate held by a harmonic restraint. Writes start.xyz, scan.inp, xtb.out and xtbscan.log (one
     optimized geometry per point, unbiased energies) into `workdir`; returns the path of xtb.out.
-    progress((k, n, energy_Eh)) after each finished point."""
+    progress((k, n, energy_Eh, positions)) after each finished point."""
     import os, subprocess, sys, time
     if len(atoms) not in SCAN_KINDS or len(set(atoms)) != len(atoms):
         raise ValueError("Select 2 (distance), 3 (angle) or 4 (dihedral) different atoms to scan.")
     if int(points) < 2:
         raise ValueError("A scan needs at least 2 points.")
+    if mol.GetNumAtoms() < 3:
+        raise ValueError("A relaxed scan needs at least 3 atoms – in a diatomic nothing is left to relax "
+                         "(xtb stops with an error). Scan a diatomic with single points instead.")
     exe = find_xtb(st.path)
     if not exe:
         raise RuntimeError("xtb executable not found. Calculate ▸ xtb settings… lets you download "
@@ -1311,7 +1315,7 @@ def xtb_scan(mol: Chem.Mol, conf_id: int, method: str, st: XtbSettings, atoms, s
         except OSError:
             pass
     cmd = [exe, "start.xyz", "--opt", st.level, "--input", "scan.inp", "--chrg", str(charge), "--uhf", str(uhf)]
-    cmd += ["--gfnff"] if method == "GFN-FF" else ["--gfn", "2"]
+    cmd += ["--gfnff"] if method == "GFN-FF" else ["--gfn", "2"]   # no spGFN2 here: xtb ignores $constrain with --tblite
     if st.solvent and st.solvent != "none":
         cmd += ["--alpb", st.solvent]
     env = dict(os.environ)
@@ -1339,7 +1343,7 @@ def xtb_scan(mol: Chem.Mol, conf_id: int, method: str, st: XtbSettings, atoms, s
                 while sent < len(frames):
                     sent += 1
                     if progress:
-                        progress((sent, int(points), frames[sent - 1][1]))
+                        progress((sent, int(points), frames[sent - 1][1], frames[sent - 1][0]))
             if rc is not None:
                 break
             time.sleep(0.1)
@@ -1348,6 +1352,36 @@ def xtb_scan(mol: Chem.Mol, conf_id: int, method: str, st: XtbSettings, atoms, s
             tail = "\n".join(l for l in fh.read().splitlines()[-25:] if l.strip())
         raise RuntimeError(f"xtb scan failed (exit {rc}).\n\n{tail}")
     return out_path
+
+
+def xtb_energy(mol: Chem.Mol, conf_id: int, method: str, st: XtbSettings) -> float:
+    """Single-point energy (Eh) with GFN2-xTB / GFN-FF (charge / multiplicity from st, else the structure)."""
+    import os, re, shutil, subprocess, sys, tempfile
+    exe = find_xtb(st.path)
+    if not exe:
+        raise RuntimeError("xtb executable not found (Calculate ▸ xtb settings…).")
+    ch, mu = default_charge_mult(mol)
+    charge = ch if st.charge is None else st.charge
+    uhf = (mu - 1) if st.uhf is None else st.uhf
+    wd = tempfile.mkdtemp(prefix="m3b_xtbsp_")
+    try:
+        with open(os.path.join(wd, "m.xyz"), "w") as fh:
+            fh.write(xyz_block(mol, conf_id, "Mol3D Bridge"))
+        cmd = [exe, "m.xyz", "--sp", "--chrg", str(charge), "--uhf", str(uhf)]
+        cmd += ["--gfnff"] if method == "GFN-FF" else ["--gfn", "2"] + (["--spinpol", "--tblite"] if st.spinpol and uhf else [])
+        if st.solvent and st.solvent != "none":
+            cmd += ["--alpb", st.solvent]
+        env = dict(os.environ, OMP_NUM_THREADS=f"{max(1, st.threads)},1", OMP_STACKSIZE="1G",
+                   MKL_NUM_THREADS=str(max(1, st.threads)))
+        kw = {"creationflags": 0x08000000} if sys.platform.startswith("win") else {}
+        r = subprocess.run(cmd, cwd=wd, capture_output=True, text=True, errors="replace", env=env, **kw)
+        m = re.findall(r"TOTAL ENERGY\s+(-?\d+\.\d+)", r.stdout)
+        if not m:
+            tail = "\n".join(l for l in (r.stdout + r.stderr).splitlines()[-15:] if l.strip())
+            raise RuntimeError(f"xtb single point failed (exit {r.returncode}).\n\n{tail}")
+        return float(m[-1])
+    finally:
+        shutil.rmtree(wd, ignore_errors=True)
 
 
 def xtb_optimize(mol: Chem.Mol, conf_id: int, method: str, st: XtbSettings, fixed=None,
@@ -1371,7 +1405,7 @@ def xtb_optimize(mol: Chem.Mol, conf_id: int, method: str, st: XtbSettings, fixe
     with open(os.path.join(wd, "start.xyz"), "w") as fh:
         fh.write(xyz_block(mol, conf_id, "Mol3D Bridge"))
     cmd = [exe, "start.xyz", "--opt", st.level, "--chrg", str(charge), "--uhf", str(uhf)]
-    cmd += ["--gfnff"] if method == "GFN-FF" else ["--gfn", "2"]
+    cmd += ["--gfnff"] if method == "GFN-FF" else ["--gfn", "2"] + (["--spinpol", "--tblite"] if st.spinpol and uhf and not fixed else [])
     if st.solvent and st.solvent != "none":
         cmd += ["--alpb", st.solvent]
     if fixed:

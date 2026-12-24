@@ -75,6 +75,7 @@ class QCResult:
     normal: bool = False               # terminated normally
     spectra: dict = field(default_factory=dict)  # 'abs_len','abs_vel','cd_len','cd_vel' -> {state n: value}
     warnings: list = field(default_factory=list)
+    scan: dict | None = None           # scanned coordinate when known in advance (live xtb scan)
 
     @property
     def name(self):
@@ -260,6 +261,8 @@ def _xtb(L, r: QCResult):
     call = call.group(1) if call else ""
     level = "GFN-FF" if "--gfnff" in call else ("GFN1-xTB" if re.search(r"--gfn\s+1", call) else "GFN2-xTB")
     sol = re.search(r"--(?:alpb|gbsa)\s+(\S+)", call)
+    if "--spinpol" in call and level == "GFN2-xTB":
+        level = "spGFN2-xTB"
     r.method = level + (f" ALPB({sol.group(1)})" if sol else "")
     mc = re.search(r"--chrg\s+(-?\d+)", call)
     mu = re.search(r"--uhf\s+(\d+)", call)

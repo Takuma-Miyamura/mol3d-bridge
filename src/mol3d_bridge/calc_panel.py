@@ -97,8 +97,12 @@ class CalcPanel(QDockWidget):
         b2 = QPushButton("Reload")
         b2.setToolTip("Read the file again (e.g. while the calculation is still running)")
         b2.clicked.connect(lambda: self.r and open_output(self.main, self.r.path, keep_frame=True))
+        b3 = QPushButton("→ Structure list")
+        b3.setToolTip("Add the step shown (geometry and energy) to the structure list (View ▸ Structure list)")
+        b3.clicked.connect(lambda: self.main.open_structure_list(add=True))
         row.addWidget(b1)
         row.addWidget(b2)
+        row.addWidget(b3)
         row.addStretch(1)
         lay.addLayout(row)
         self.setWidget(w)
@@ -253,6 +257,7 @@ class CalcPanel(QDockWidget):
         if r.thermo:
             rows.append(" · ".join(f"{k} {v:.6f}" for k, v in r.thermo.items()) + " Eh")
         status = (f"<span style='color:{GREEN}'>✓ normal termination</span>" if r.normal
+                  else f"<span style='color:{ORANGE}'>● {r.version}</span>" if r.version.startswith("running")
                   else f"<span style='color:{RED}'>✗ not terminated normally</span>")
         conv = any(f.converged for f in r.frames)
         if len(r.frames) > 1:
@@ -286,7 +291,7 @@ class CalcPanel(QDockWidget):
         axis title – or (None, None) when the scanned coordinate is not known."""
         if not (self._is_scan() or self._is_rigid_scan()):
             return None, None
-        c = qcout.scan_coordinate(self.r.path)
+        c = self.r.scan or qcout.scan_coordinate(self.r.path)
         if not c:
             return None, None
         if c["kind"] == "parameter":
