@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDockWid
                                QLabel, QPushButton, QSlider, QSplitter, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
 
+from rdkit import Chem
+
 from . import core, qcout
 from .plot import Plot
 
@@ -99,10 +101,17 @@ class CalcPanel(QDockWidget):
         b2.clicked.connect(lambda: self.r and open_output(self.main, self.r.path, keep_frame=True))
         b3 = QPushButton("→ Structure list")
         b3.setToolTip("Add the step shown (geometry and energy) to the structure list (View ▸ Structure list)")
-        b3.clicked.connect(lambda: self.main.open_structure_list(add=True))
+        b3.setToolTip("Add the selected steps (Ctrl / Shift + click in the list for several) with geometry and "
+                      "energy to the structure list")
+        b3.clicked.connect(self.add_to_list)
         row.addWidget(b1)
         row.addWidget(b2)
         row.addWidget(b3)
+        b4 = QPushButton("Animate…")
+        b4.setToolTip("Smooth animation of the selected steps (or all scan points): speed, alignment on 3 atoms, "
+                      "export as .xyz or GIF")
+        b4.clicked.connect(self.animate)
+        row.addWidget(b4)
         row.addStretch(1)
         lay.addLayout(row)
         self.setWidget(w)
@@ -118,6 +127,7 @@ class CalcPanel(QDockWidget):
         self.eplot.clicked.connect(self._plot_pick_step)
         sp.addWidget(self.eplot)
         self.step_tbl = _table(["Step", "Opt. step", "Value", "E (Eh)", "ΔE (kcal/mol)", "Max force", "RMS force", ""])
+        self.step_tbl.setSelectionMode(QAbstractItemView.ExtendedSelection)   # Ctrl/Shift: several steps
         self.step_tbl.itemSelectionChanged.connect(self._step_selected)
         sp.addWidget(self.step_tbl)
         sp.setSizes([220, 260])
@@ -646,7 +656,66 @@ class CalcPanel(QDockWidget):
     def _step_selected(self):
         rows = self.step_tbl.selectionModel().selectedRows()
         if rows and self.anim is None:
-            self.set_frame(self._steps()[rows[0].row()])
+            cur = self.step_tbl.currentRow()
+            k = cur if any(r.row() == cur for r in rows) else rows[0].row()
+            self.set_frame(self._steps()[k])
+
+    def selected_frames(self):
+        """Frame indices of the selected rows of the step list (in list order); the shown step if none."""
+        steps = self._steps()
+        rows = sorted(r.row() for r in self.step_tbl.selectionModel().selectedRows())
+        return [steps[i] for i in rows if i < len(steps)] or ([self.frame] if self.r else [])
+
+    def add_to_list(self):
+        """→ Structure list: every selected step (geometry, energy, method, charge, multiplicity)."""
+        items = self._selected_items()
+        if items:
+            self.main.open_structure_list()
+            self.main.structure_list.add_many(items)
+
+    def animate(self):
+        """Animate the selected steps (all scan points / steps if fewer than two are selected)."""
+        if not self.r:
+            return
+        items = self._selected_items()
+        if len(items) < 2:
+            items = self._selected_items(self._steps())
+        if len(items) < 2:
+            return self.main.error("Nothing to animate – this result has only one structure.")
+        from .animate import AnimateWindow
+        self._anim_win = AnimateWindow(self.main, [(n, m, e, lab) for m, n, e, lab, _c, _u in items],
+                                       title=self.r.name)
+        self._anim_win.show()
+
+    def _selected_items(self, frames=None):
+        if not self.r:
+            return []
+        frames = self.selected_frames() if frames is None else frames
+        try:
+            base = mol_for(self.r)
+        except Exception as ex:  # noqa: BLE001
+            self.main.error(str(ex))
+            return []
+        lab = self.r.method.split(" relaxed scan")[0] if self.r.program == "xtb" else \
+            f"{self.r.program}: {self.r.method[:60]}".strip(": ")
+        steps = self._steps()
+        vals = getattr(self, "_scan_x", None)
+        unit = ((getattr(self, "_scan_label", "") or "").rsplit(" (", 1) + [""])[1].rstrip(")")
+        items = []
+        for k in frames:
+            m = Chem.Mol(base)
+            core.apply_positions(m, 0, self.r.frames[k].coords)
+            f = self.r.frames[k]
+            if self._is_scan() and k in steps or self._is_rigid_scan():
+                i = steps.index(k) if k in steps else k
+                name = f"{self.r.name} – scan {i + 1}"
+                if vals and i < len(vals):
+                    name += f" ({vals[i]:.{3 if unit == 'Å' else 1}f}{' ' + unit if unit == 'Å' else '°'})"
+            else:
+                name = f"{self.r.name} – step {k + 1}"
+            items.append((m, name, None if f.energy is None else f.energy * core.KCAL_PER_EH, lab,
+                          self.r.charge, self.r.mult))
+        return items
 
     def _plot_pick_step(self, x, _y):
         """Click in the energy plot → that step is selected (and scrolled into view) in the list."""

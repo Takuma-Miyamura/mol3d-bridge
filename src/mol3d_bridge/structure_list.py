@@ -12,7 +12,7 @@ import os
 import time
 
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QItemSelectionModel, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QDockWidget, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
                                QMenu, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QToolButton,
@@ -145,13 +145,17 @@ class StructureList(QDockWidget):
             "calculation step shown)", self.add_current)
         btn("Show", "Show the selected row in the main window (or double-click a row)", self.show_selected)
         xm = QMenu(self)
+        xm.addAction("Single point of rows without energy", lambda: self.recompute(False, which="missing"))
         xm.addAction("Single point of the selected rows", lambda: self.recompute(False))
-        xm.addAction("Optimize the selected rows", lambda: self.recompute(True))
+        xm.addAction("Single point of all rows", lambda: self.recompute(False, which="all"))
         xm.addSeparator()
-        xm.addAction("Single point of all rows", lambda: self.recompute(False, every=True))
-        xm.addAction("Optimize all rows", lambda: self.recompute(True, every=True))
-        btn("xtb ▾", "Recompute rows with the method in the toolbar (GFN2-xTB / GFN-FF), charge and "
-            "multiplicity from the toolbar – so every ΔE uses the same method", None, xm)
+        xm.addAction("Optimize the selected rows", lambda: self.recompute(True))
+        xm.addAction("Optimize all rows", lambda: self.recompute(True, which="all"))
+        btn("Calculate ▾", "Single point or optimization with the method in the main toolbar (force field, "
+            "GFN2-xTB or GFN-FF; charge and multiplicity from the toolbar) – so every ΔE uses the same method",
+            None, xm)
+        btn("Animate…", "Play the selected rows (or all) in list order as a smooth animation: speed, atom-number "
+            "matching, alignment on 3 atoms, export as .xyz trajectory or GIF", self.animate)
         btn("Remove", "Remove the selected rows", self.remove_selected)
         em = QMenu(self)
         em.addAction("Copy table (paste into Excel)", self.copy_table)
@@ -281,7 +285,7 @@ class StructureList(QDockWidget):
         self.tbl.clearSelection()
         for k in range(t, t + len(moving)):
             self.tbl.selectRow(k) if k == t else sm.select(self.tbl.model().index(k, 0),
-                                                           sm.Select | sm.Rows)
+                                                           QItemSelectionModel.Select | QItemSelectionModel.Rows)
 
     def nudge(self, d):
         rows = self.selected()
@@ -336,7 +340,7 @@ class StructureList(QDockWidget):
         if base == "structure" and ln and ln[0] is m.mol:
             name = f"{ln[1]} ({n})"
         self.rows.append(make_row(m.mol, m.view.conf_id, name, e, meth or "–",
-                                  "" if e is not None else "no energy yet – minimize or use xtb ▾", ch, mu))
+                                  "" if e is not None else "no energy yet – Calculate ▾ ▸ Single point", ch, mu))
         self.refresh()
         self.save()
         self.tbl.selectRow(len(self.rows) - 1)
@@ -408,14 +412,49 @@ class StructureList(QDockWidget):
                                                          is_qc(r["method"]) else "")
                 fh.write(core.xyz_block(m, -1, com).rstrip("\n") + "\n")
 
-    def recompute(self, optimize, every=False):
+    def add_many(self, items):
+        """items: (mol, name, energy kcal/mol or None, method, charge, mult)."""
+        for mol, name, e, meth, ch, mu in items:
+            self.rows.append(make_row(mol, 0, name, e, meth, "" if e is not None else
+                                      "no energy – Calculate ▾ ▸ Single point of rows without energy", ch, mu))
+        self.refresh()
+        self.save()
+        n = len(items)
+        self.tbl.clearSelection()
+        sm = self.tbl.selectionModel()
+        for k in range(len(self.rows) - n, len(self.rows)):
+            sm.select(self.tbl.model().index(k, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
+        self.show()
+        self.raise_()
+        self.main.statusBar().showMessage(f"Added {n} structure{'s' if n != 1 else ''} to the structure list.", 8000)
+
+    def animate(self):
+        rows = [self.rows[i] for i in self.selected()]
+        if len(rows) < 2:
+            rows = self.rows
+        if len(rows) < 2:
+            return self.main.error("Select two or more rows to animate (or have at least two rows in the list).")
+        from .animate import AnimateWindow
+        w = AnimateWindow(self.main, [(r["name"], mol_of(r), r.get("e_kcal"), r["method"]) for r in rows])
+        w.show()
+        self._anim_win = w
+
+    def recompute(self, optimize, which="selected"):
         m = self.main
-        idx = list(range(len(self.rows))) if every else self.selected()
+        if which == "all":
+            idx = list(range(len(self.rows)))
+        elif which == "missing":
+            idx = [i for i, r in enumerate(self.rows) if r.get("e_kcal") is None]
+            if not idx:
+                return m.statusBar().showMessage("Every row already has an energy.", 6000)
+        else:
+            idx = self.selected()
         if not idx:
             return m.error("Select the rows to recompute (or use the ‘all rows’ entries).")
-        method = m.ff() if core.is_xtb(m.ff()) else "GFN2-xTB"
+        method = m.ff()
+        xtb = core.is_xtb(method)
         st = m.xtb_settings()
-        if not st.path:
+        if xtb and not st.path:
             return m.xtb_dialog()
         rows = [(i, mol_of(self.rows[i])) for i in idx]
         from .app import StreamWorker
@@ -426,12 +465,22 @@ class StructureList(QDockWidget):
                 if cancel.is_set():
                     break
                 progress(f"{method} {'optimization' if optimize else 'single point'}: row {k + 1} / {len(rows)}…")
+                cid = mol.GetConformer().GetId()
+                if not xtb:
+                    try:
+                        Chem.SanitizeMol(mol)
+                    except Exception:  # noqa: BLE001
+                        pass
                 if optimize:
-                    r = core.xtb_optimize(mol, mol.GetConformer().GetId(), method, st, cancel=cancel)
-                    core.apply_positions(mol, mol.GetConformer().GetId(), r.final)
+                    r = core.xtb_optimize(mol, cid, method, st, cancel=cancel) if xtb else \
+                        core.ff_trajectory(mol, cid, method, None, cancel=cancel)
+                    core.apply_positions(mol, cid, r.final)
                     out.append((i, mol, r.energy))
                 else:
-                    out.append((i, mol, core.xtb_energy(mol, mol.GetConformer().GetId(), method, st) * KCAL))
+                    e = core.xtb_energy(mol, cid, method, st) * KCAL if xtb else core.single_point(mol, cid, method)
+                    if math.isnan(e):
+                        raise RuntimeError(f"{method} has no parameters for row {i + 1}.")
+                    out.append((i, mol, e))
             return out
 
         def done(res):
@@ -439,14 +488,15 @@ class StructureList(QDockWidget):
             for i, mol, e in res:
                 r = self.rows[i]
                 ch0, mu0 = core.default_charge_mult(mol)
-                r["charge"] = ch0 if st.charge is None else st.charge
-                r["mult"] = mu0 if st.uhf is None else st.uhf + 1
-                r["e_kcal"], r["method"] = float(e), xtb_label(method, st)
+                if xtb:
+                    r["charge"] = ch0 if st.charge is None else st.charge
+                    r["mult"] = mu0 if st.uhf is None else st.uhf + 1
+                r["e_kcal"], r["method"] = float(e), xtb_label(method, st) if xtb else method
                 if optimize:
                     r["molblock"] = Chem.MolToMolBlock(mol, kekulize=False)
                     r["note"] = (r.get("note", "") + " · optimized").strip(" ·") if "optimized" not in \
                         r.get("note", "") else r["note"]
-                elif r.get("note", "").startswith("no energy yet"):
+                elif r.get("note", "").startswith("no energy"):
                     r["note"] = ""
             self.refresh()
             self.save()

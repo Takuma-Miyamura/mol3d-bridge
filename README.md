@@ -169,6 +169,20 @@ packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
 
+## What's new in 1.19.0
+
+- **Several scan points into the structure list at once** – in the Calculation panel's step list select
+  steps with Ctrl / Shift + click, then “→ Structure list”; names carry the scan value
+  (e.g. “xtb – scan 7 (-0.0°)”).
+- **Structure list ▸ Calculate ▾** – single point of the rows without energy, of the selected rows or of all
+  rows, or optimization, with the method in the main toolbar (force field, GFN2-xTB or GFN-FF).
+- **Animate…** (structure list: selected rows or all, in list order; Calculation panel: selected steps or the
+  whole scan) – smooth spline or linear in-between frames, speed in seconds per step, pause at each structure,
+  back and forth / loop / once. Atom numbers are matched to the first structure when the numbering differs
+  (connectivity, least motion); alignment on all heavy atoms or with 3 chosen atoms fixed on the axes
+  (1st at the origin, 2nd on +x, 3rd in the xy plane). Bonds that form or break are dashed. Export as
+  .xyz trajectory (structures or every frame) or animated GIF.
+
 ## What's new in 1.18.1
 
 - **Energies come along** – “Open in main window” from the TS search results (TS, minima) brings the energy,
