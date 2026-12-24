@@ -148,9 +148,36 @@ def scan_coordinate(path):
     m = re.search(r"%geom\s+Scan\s*\n?(?:\|\s*\d+>)?\s*([BAD])\s+((?:\d+\s+){1,3}\d+)\s*=", text, re.I)
     if m:
         return {"kind": _SCAN_KIND[m.group(1).upper()], "atoms": [int(x) for x in m.group(2).split()]}
+    if "x T B" in text[:20000]:
+        return _xtb_scan_coordinate(path, text)
     steps = re.findall(r"TRAJECTORY STEP\s+\d+\s*\n\s*(\w+)\s*:\s*(-?[\d.]+)", text)
     if steps:
         return {"kind": "parameter", "name": steps[0][0], "values": [float(v) for _, v in steps]}
+    return None
+
+
+_XTB_KIND = {"distance": "bond", "bond": "bond", "angle": "angle", "dihedral": "dihedral"}
+
+
+def _xtb_scan_coordinate(path, text):
+    """xtb relaxed scan: the first constraint of the --input file (distance / angle / dihedral: i,j,…,value),
+    or xtb's own 'constraining bond/angle i j (k l)' echo."""
+    m = re.search(r"program call\s*:.*?--input\s+(\S+)", text)
+    if m:
+        inp = os.path.join(os.path.dirname(os.path.abspath(path)), m.group(1))
+        try:
+            with open(inp, encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    mm = re.match(r"\s*(distance|angle|dihedral)\s*:\s*([\d,\s]+?),\s*(?:-?[\d.]+|auto)\s*$", line, re.I)
+                    if mm:
+                        return {"kind": _XTB_KIND[mm.group(1).lower()],
+                                "atoms": [int(x) - 1 for x in mm.group(2).replace(",", " ").split()]}
+        except OSError:
+            pass
+    m = re.search(r"constraining (bond|angle)\s+((?:\d+\s+){1,3}\d+)\s+to", text)
+    if m:
+        atoms = [int(x) - 1 for x in m.group(2).split()]
+        return {"kind": {2: "bond", 3: "angle", 4: "dihedral"}[len(atoms)], "atoms": atoms}
     return None
 
 
@@ -181,7 +208,7 @@ def sniff(path):
 def load(path) -> QCResult:
     prog = sniff(path)
     if prog is None:
-        raise ValueError("This does not look like an ORCA or Gaussian output file.")
+        raise ValueError("This does not look like an ORCA, Gaussian or xtb output file.")
     with open(path, encoding="utf-8", errors="replace") as fh:
         return loads(fh.read(), path, prog)
 
@@ -191,6 +218,8 @@ def sniff_text(head):
         return "ORCA"
     if "Gaussian, Inc." in head or "Entering Gaussian System" in head or "Entering Link 1" in head:
         return "Gaussian"
+    if "x T B" in head and ("xtb version" in head or "program call" in head):
+        return "xtb"
     return None
 
 
@@ -206,10 +235,10 @@ def imag_count_cmd(f, prog):
 def loads(text, path="output.log", prog=None) -> QCResult:
     prog = prog or sniff_text(text[:60000])
     if prog is None:
-        raise ValueError("This does not look like an ORCA or Gaussian output file.")
+        raise ValueError("This does not look like an ORCA, Gaussian or xtb output file.")
     lines = text.splitlines()
     r = QCResult(path, prog)
-    (_orca if prog == "ORCA" else _gaussian)(lines, r)
+    {"ORCA": _orca, "Gaussian": _gaussian, "xtb": _xtb}[prog](lines, r)
     if not r.frames:
         raise ValueError(f"No geometry found in this {prog} output.")
     _link_spectra(r)
@@ -219,6 +248,56 @@ def loads(text, path="output.log", prog=None) -> QCResult:
         r.warnings.append(f"{r.n_imag} imaginary frequenc{'y' if r.n_imag == 1 else 'ies'} "
                           f"({', '.join(f'{v.freq:.0f}i' .replace('-', '') for v in r.vibrations if v.freq < 0)} cm⁻¹)")
     return r
+
+
+def _xtb(L, r: QCResult):
+    """xtb output (xtb.out). Geometries come from xtbscan.log (relaxed scan: one optimized point per frame,
+    unbiased energies), else xtbopt.log (optimization) next to it."""
+    text = "\n".join(L[:400])
+    m = re.search(r"xtb version\s+(\S+)", text)
+    r.version = m.group(1) if m else ""
+    call = re.search(r"program call\s*:\s*(.*)", text)
+    call = call.group(1) if call else ""
+    level = "GFN-FF" if "--gfnff" in call else ("GFN1-xTB" if re.search(r"--gfn\s+1", call) else "GFN2-xTB")
+    sol = re.search(r"--(?:alpb|gbsa)\s+(\S+)", call)
+    r.method = level + (f" ALPB({sol.group(1)})" if sol else "")
+    mc = re.search(r"--chrg\s+(-?\d+)", call)
+    mu = re.search(r"--uhf\s+(\d+)", call)
+    r.charge = int(mc.group(1)) if mc else 0
+    r.mult = int(mu.group(1)) + 1 if mu else 1
+    r.normal = any("normal termination of xtb" in l for l in L[-40:])
+    d = os.path.dirname(os.path.abspath(r.path))
+    scan = os.path.join(d, "xtbscan.log")
+    src = scan if os.path.isfile(scan) else os.path.join(d, "xtbopt.log")
+    if not os.path.isfile(src):
+        return
+    with open(src, encoding="utf-8", errors="replace") as fh:
+        X = fh.read().splitlines()
+    i = 0
+    while i < len(X) and X[i].strip():
+        try:
+            n = int(X[i].split()[0])
+        except ValueError:
+            break
+        if i + 2 + n > len(X):
+            break
+        com = X[i + 1].split()
+        e = g = None
+        for k, tok in enumerate(com[:-1]):
+            if tok.startswith("energy"):
+                e = float(com[k + 1])
+            elif tok.startswith("gnorm"):
+                g = float(com[k + 1])
+        rows = [l.split() for l in X[i + 2:i + 2 + n]]
+        if not r.symbols:
+            r.symbols = [w[0].capitalize() for w in rows]
+        r.frames.append(Frame(np.array([[float(v) for v in w[1:4]] for w in rows]), e, g, None,
+                              converged=src == scan))
+        i += n + 2
+    if src == scan:
+        r.method += " relaxed scan"
+    elif r.frames:
+        r.frames[-1].converged = True
 
 
 def _floats(s):

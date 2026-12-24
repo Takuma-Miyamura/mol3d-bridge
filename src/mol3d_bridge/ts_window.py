@@ -765,10 +765,13 @@ class TSWindow(QMainWindow):
         self.method = QComboBox()
         self.method.addItem("Growing string / NEB (pysisyphus)", "pysis")
         self.method.addItem("Direct MaxFlux (DMF, PyDMF)", "dmf")
+        self.method.addItem("No path – optimize a TS guess (left panel)", "guess")
         self.method.setToolTip("How the reaction path and the TS guess are found. Either way pysisyphus then "
                                "optimizes the TS, computes the Hessian and runs the IRC.\n\nDMF (Koda & Saito, "
                                "JCTC 2024): the whole path is optimized variationally as a smooth curve; its "
-                               "highest point is the TS guess – often robust where a growing string struggles.")
+                               "highest point is the TS guess – often robust where a growing string struggles.\n\nNo path: the "
+                               "structure in the left panel (e.g. the highest point of a relaxed scan) is optimized "
+                               "to the TS directly (TS optimization, Hessian, IRC) – no product needed.")
         self.method.setCurrentIndex(max(0, self.method.findData(self.st.value("ts/path_method", "pysis"))))
         self.method.currentIndexChanged.connect(self._method_changed)
         fl.addRow("Path method", self.method)
@@ -905,17 +908,25 @@ class TSWindow(QMainWindow):
         return self.method.currentData() if hasattr(self, "method") else "pysis"
 
     def _method_changed(self, *_):
-        on = self.path_method() == "dmf"
-        self.st.setValue("ts/path_method", self.path_method())
+        m = self.path_method()
+        on = m == "dmf"
+        guess = m == "guess"
+        self.st.setValue("ts/path_method", m)
         cos_keys = ("cos_type", "max_nodes", "climb", "opt_type", "max_cycles", "align")
         for key in cos_keys:
-            self._form.setRowVisible(self.f[key], not on)
+            self._form.setRowVisible(self.f[key], m == "pysis")
+        if hasattr(self, "react"):
+            self.react.title.setText("<b>TS guess</b>" if guess else "<b>Reactant</b>")
+            self.prod.setEnabled(not guess)
+            self.prod.title.setText("<b>Product</b> (not used – no path)" if guess else "<b>Product</b>")
         for _, key in self._dmf_rows:
             self._form.setRowVisible(self.f[key], on)
         self.b_dmf.setVisible(on)
         self.dmf_lbl.setVisible(on)
         self.yaml_lbl.setText("pysisyphus input for refining the DMF TS guess (ts.yaml) – TS optimization, "
-                              "Hessian, IRC:" if on else "pysisyphus input (ts.yaml):")
+                              "Hessian, IRC:" if on else
+                              "pysisyphus input for optimizing the TS guess (ts.yaml) – TS optimization, Hessian, "
+                              "IRC:" if guess else "pysisyphus input (ts.yaml):")
         self.refresh_yaml()
 
     def dmf_dir(self):
@@ -1101,7 +1112,9 @@ class TSWindow(QMainWindow):
             self.st.setValue("ts/dmf_beta", d.beta)
             self.st.setValue("ts/dmf_tol", d.tol)
             self.st.setValue("ts/dmf_teval", d.update_teval)
-        self.yaml.setPlainText(dmf.tsopt_yaml(s) if self.path_method() == "dmf" else ts.yaml_input(s))
+        m = self.path_method()
+        self.yaml.setPlainText(dmf.tsopt_yaml(s) if m == "dmf" else
+                               dmf.tsopt_yaml(s, ts.GUESS_FILE) if m == "guess" else ts.yaml_input(s))
 
     # ------------------------------------------------------------------ numbering
     def check_numbering(self):
@@ -1236,6 +1249,11 @@ class TSWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             return
         r, p = self.react.mol, self.prod.mol
+        guess = self.path_method() == "guess"
+        if guess:
+            if r is None:
+                return self.error("Put the TS guess into the left panel first (From main window, Paste or Open…).")
+            p = r
         if r is None or p is None:
             return self.error("Load both a reactant and a product first.")
         if [a.GetSymbol() for a in r.GetAtoms()] != [a.GetSymbol() for a in p.GetAtoms()]:
@@ -1265,6 +1283,9 @@ class TSWindow(QMainWindow):
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         self.workdir = os.path.join(user_data_dir(), "ts_runs", f"{stamp}_{core.formula_and_mass(r)[0]}")
         ts.write_inputs(self.workdir, r, p, self.settings(), self.yaml.toPlainText(), xtb)
+        if guess:
+            with open(os.path.join(self.workdir, ts.GUESS_FILE), "w", newline="\n") as fh:
+                fh.write(core.xyz_block(r, r.GetConformer().GetId(), "TS guess"))
         if use_dmf:
             dmf.write_inputs(self.workdir, self.settings(), self.dmf_settings(), xtb)
         self.react_snapshot, self.prod_snapshot = Chem.Mol(r), Chem.Mol(p)
@@ -1290,6 +1311,8 @@ class TSWindow(QMainWindow):
                         if (rc & 0xFFFFFFFF) >= 0xC0000000 else ""))
                     return rc or 1
                 progress("=== TS optimization, Hessian and IRC from the DMF TS guess (pysisyphus) ===")
+            elif guess:
+                progress("=== TS optimization, Hessian and IRC from your TS guess (pysisyphus) ===")
             return ts.run_pysis(pysis, wd, xtb, progress, cancel)
 
         w = StreamWorker(job)
@@ -1302,6 +1325,13 @@ class TSWindow(QMainWindow):
         self.poll.start()
         self.flush.start()
         self.statusBar().showMessage(f"{'DMF + ' if use_dmf else ''}pysisyphus running in {self.workdir}")
+
+    def optimize_guess(self, mol):
+        """Main window ▸ TS optimization of this structure: the structure as TS guess, mode 'No path'."""
+        self.method.setCurrentIndex(self.method.findData("guess"))
+        self.react.set_mol(mol, note="TS guess from the main window")
+        self.tabs.setCurrentIndex(0)
+        self.statusBar().showMessage("TS guess loaded – check charge, multiplicity and method, then Run.")
 
     def stop(self):
         if self.worker and self.worker.isRunning():

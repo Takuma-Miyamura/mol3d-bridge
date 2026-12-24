@@ -1419,6 +1419,106 @@ class XtbDialog(QDialog):
 
 
 # ======================================================================================
+# Relaxed scan with xtb
+# ======================================================================================
+class ScanDialog(QDialog):
+    """Relaxed scan of the bond / angle / dihedral of the 2–4 selected atoms with GFN2-xTB or GFN-FF."""
+
+    def __init__(self, main, atoms):
+        super().__init__(main)
+        self.main, self.st, self.atoms = main, main.st, list(atoms)
+        self.setWindowTitle("Relaxed scan with xtb")
+        self.kind = core.SCAN_KINDS[len(self.atoms)]
+        pos = main.mol.GetConformer(main.view.conf_id).GetPositions()
+        from .qcout import measure
+        self.now = measure(pos, {"distance": "bond"}.get(self.kind, self.kind), self.atoms)
+        nb = main.view.index_base
+        name = "–".join(f"{main.mol.GetAtomWithIdx(a).GetSymbol()}{a + nb}" for a in self.atoms)
+        unit = "Å" if self.kind == "distance" else "°"
+        lay = QVBoxLayout(self)
+        head = QLabel(f"<b>{self.kind.capitalize()} {name}</b> – now {self.now:.3f} {unit}"
+                      f"<br><span style='color:gray'>Atom numbers as shown "
+                      f"({'Gaussian, from 1' if nb == 1 else 'ORCA, from 0'}). Every point is optimized with "
+                      f"this {self.kind} held at its value; all other atoms relax.</span>")
+        head.setWordWrap(True)
+        lay.addWidget(head)
+        form = QFormLayout()
+
+        def dspin(lo, hi, val, dec, step):
+            w = QDoubleSpinBox()
+            w.setRange(lo, hi)
+            w.setDecimals(dec)
+            w.setSingleStep(step)
+            w.setValue(val)
+            w.setSuffix(f" {unit}")
+            w.valueChanged.connect(self._info)
+            return w
+
+        if self.kind == "distance":
+            self.start = dspin(0.5, 20.0, self.now, 3, 0.05)
+            self.end = dspin(0.5, 20.0, self.now + 1.0, 3, 0.05)
+            n = 21
+        elif self.kind == "angle":
+            self.start = dspin(1.0, 179.0, self.now, 2, 5.0)
+            self.end = dspin(1.0, 179.0, min(179.0, self.now + 30.0), 2, 5.0)
+            n = 16
+        else:
+            self.start = dspin(-720.0, 720.0, round(self.now, 2), 2, 10.0)
+            self.end = dspin(-720.0, 720.0, round(self.now, 2) + 360.0, 2, 10.0)
+            n = 37
+        self.points = QSpinBox()
+        self.points.setRange(2, 500)
+        self.points.setValue(n)
+        self.points.valueChanged.connect(self._info)
+        form.addRow("From", self.start)
+        form.addRow("To", self.end)
+        form.addRow("Points", self.points)
+        self.step = QLabel()
+        form.addRow("Step", self.step)
+        self.method = QComboBox()
+        self.method.addItems(["GFN2-xTB", "GFN-FF"])
+        self.method.setCurrentText(self.st.value("scan/method", "GFN2-xTB"))
+        form.addRow("Method", self.method)
+        self.force = QDoubleSpinBox()
+        self.force.setRange(0.05, 10.0)
+        self.force.setDecimals(2)
+        self.force.setValue(float(self.st.value("scan/force", 1.0)))
+        self.force.setSuffix(" Eh/bohr² (rad²)")
+        self.force.setToolTip("Force constant of the harmonic restraint that holds the scanned coordinate. "
+                              "Larger = closer to the target value. The energies are without the restraint.")
+        form.addRow("Restraint", self.force)
+        xs = main.xtb_settings()
+        ch, mu = core.default_charge_mult(main.mol)
+        charge = ch if xs.charge is None else xs.charge
+        mult = mu if xs.uhf is None else xs.uhf + 1
+        self.cond = QLabel(f"charge {charge}, multiplicity {mult}, solvent {xs.solvent}, {xs.threads} threads, "
+                           f"optimization level {xs.level} – change in Calculate ▸ xtb settings…")
+        self.cond.setWordWrap(True)
+        self.cond.setStyleSheet("color: gray")
+        form.addRow("", self.cond)
+        lay.addLayout(form)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Run scan")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self._info()
+
+    def _info(self, *_):
+        n = self.points.value()
+        d = (self.end.value() - self.start.value()) / max(1, n - 1)
+        unit = "Å" if self.kind == "distance" else "°"
+        self.step.setText(f"{d:+.3f} {unit} per point" + ("  (the direction of rotation follows the sign)"
+                                                       if self.kind == "dihedral" else ""))
+
+    def values(self):
+        self.st.setValue("scan/method", self.method.currentText())
+        self.st.setValue("scan/force", self.force.value())
+        return (self.method.currentText(), self.start.value(), self.end.value(), self.points.value(),
+                self.force.value())
+
+
+# ======================================================================================
 # Gaussian dialog
 # ======================================================================================
 from .input_dialog import GaussianInputDialog as GaussianDialog  # noqa: E402
@@ -1556,6 +1656,12 @@ class Main(QMainWindow):
         self.a_conf = self.act("&Conformer search…", self.conformer_search, "Ctrl+K", cm)
         self.a_tsw = self.act("&Transition-state search (pysisyphus)…", self.open_ts, "Ctrl+T", cm,
                               "Reactant + product → growing string → TS → IRC → minima")
+        self.act("Relaxed &scan with xtb (selected bond / angle / dihedral)…", self.xtb_scan, None, cm,
+                 "Select 2, 3 or 4 atoms: every point is optimized with GFN2-xTB or GFN-FF while the "
+                 "bond, angle or dihedral is held – the scan opens with its energy plot")
+        self.act("TS &optimization of this structure (GFN2-xTB)…", self.ts_from_here, None, cm,
+                 "Use the structure on screen (e.g. the top of a scan) as TS guess: TS optimization, Hessian "
+                 "and IRC with pysisyphus + xtb on this PC")
         self.act("&EDDB on this PC (runEDDB)…", self.open_eddb, None, cm,
                  "Electron density of delocalized bonds from the open .fchk / .molden / ORCA .json, or from the "
                  "structure on screen (runEDDB's built-in GFN2-xTB)")
@@ -2324,6 +2430,61 @@ class Main(QMainWindow):
 
     def xtb_dialog(self):
         XtbDialog(self).exec()
+
+    def xtb_scan(self):
+        if not self.need_mol():
+            return
+        sel = list(self.view.sel)
+        if not 2 <= len(sel) <= 4:
+            return self.error("Select the atoms to scan first: 2 atoms for a bond, 3 for an angle, 4 for a "
+                              "dihedral (click, Shift+click). Then Calculate ▸ Relaxed scan with xtb.")
+        st = self.xtb_settings()
+        if not st.path:
+            return self.xtb_dialog()
+        d = ScanDialog(self, sel)
+        if d.exec() != QDialog.Accepted:
+            return
+        method, start, end, points, force = d.values()
+        mol = Chem.Mol(self.mol)
+        cid = self.view.conf_id
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        wd = os.path.join(user_data_dir(), "xtb_scans", f"{stamp}_{core.formula_and_mass(mol)[0]}")
+
+        def fn(progress, cancel):
+            return core.xtb_scan(mol, cid, method, st, sel, start, end, points, wd, force=force,
+                                 progress=progress, cancel=cancel)
+
+        def step(p):
+            if isinstance(p, tuple):
+                k, n, e = p
+                self.statusBar().showMessage(f"Relaxed scan ({method}): point {k} / {n} done, E = {e:.6f} Eh")
+
+        def done(out):
+            self.busy(False)
+            self.a_stop.setEnabled(False)
+            self.anim = None
+            from .calc_panel import open_output
+            open_output(self, out)
+            self.statusBar().showMessage(f"Relaxed scan finished – files in {wd}", 30000)
+
+        w = StreamWorker(fn)
+        w.setParent(self)
+        w.frame.connect(step)
+        w.done.connect(done)
+        w.failed.connect(lambda e: (self.busy(False), self.a_stop.setEnabled(False), setattr(self, "anim", None),
+                                    self.statusBar().showMessage("Scan stopped.") if not e else self.error(e)))
+        self.worker = w
+        self.anim = dict(done=False, cancel=w.cancel, frames=[])  # lets Stop / Esc cancel the scan
+        self.busy(True, f"Relaxed scan with {method}: {points} points…")
+        self.a_stop.setEnabled(True)
+        w.start()
+
+    def ts_from_here(self):
+        if not self.need_mol():
+            return
+        from .ts_window import single_conf
+        self.open_ts()
+        self.ts_win.optimize_guess(single_conf(self.mol, self.view.conf_id))
 
     def refine_all(self):
         if not self.need_mol():

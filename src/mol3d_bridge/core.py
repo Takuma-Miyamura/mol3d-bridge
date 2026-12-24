@@ -1262,6 +1262,94 @@ def _parse_multixyz(text: str, natoms: int):
     return out
 
 
+SCAN_KINDS = {2: "distance", 3: "angle", 4: "dihedral"}
+
+
+def xtb_scan_input(atoms, start, end, points, force=1.0, fixed=None):
+    """xcontrol text for an xtb relaxed scan of one distance (Å) / angle / dihedral (°); atoms 0-based."""
+    kind = SCAN_KINDS[len(atoms)]
+    at = ",".join(str(a + 1) for a in atoms)
+    t = ["$constrain", f"   force constant={force:g}", f"   {kind}: {at},{start:.4f}"]
+    t += ["$scan", f"   1: {start:.4f},{end:.4f},{int(points)}"]
+    if fixed:
+        t += ["$fix", "   atoms: " + ",".join(str(i + 1) for i in sorted(fixed))]
+    return "\n".join(t + ["$end"]) + "\n"
+
+
+def xtb_scan(mol: Chem.Mol, conf_id: int, method: str, st: XtbSettings, atoms, start, end, points,
+             workdir, force=1.0, fixed=None, progress=None, cancel=None) -> str:
+    """Relaxed scan with xtb (`xtb --opt --input scan.inp`): every point is optimized with the scanned
+    coordinate held by a harmonic restraint. Writes start.xyz, scan.inp, xtb.out and xtbscan.log (one
+    optimized geometry per point, unbiased energies) into `workdir`; returns the path of xtb.out.
+    progress((k, n, energy_Eh)) after each finished point."""
+    import os, subprocess, sys, time
+    if len(atoms) not in SCAN_KINDS or len(set(atoms)) != len(atoms):
+        raise ValueError("Select 2 (distance), 3 (angle) or 4 (dihedral) different atoms to scan.")
+    if int(points) < 2:
+        raise ValueError("A scan needs at least 2 points.")
+    exe = find_xtb(st.path)
+    if not exe:
+        raise RuntimeError("xtb executable not found. Calculate ▸ xtb settings… lets you download "
+                           "it or point to an installed xtb.")
+    if not sys.platform.startswith("win") and not os.access(exe, os.X_OK):
+        try:
+            os.chmod(exe, 0o755)
+        except OSError:
+            pass
+    os.makedirs(workdir, exist_ok=True)
+    ch, mu = default_charge_mult(mol)
+    charge = ch if st.charge is None else st.charge
+    uhf = (mu - 1) if st.uhf is None else st.uhf
+    natoms = mol.GetNumAtoms()
+    with open(os.path.join(workdir, "start.xyz"), "w") as fh:
+        fh.write(xyz_block(mol, conf_id, "Mol3D Bridge relaxed scan"))
+    with open(os.path.join(workdir, "scan.inp"), "w") as fh:
+        fh.write(xtb_scan_input(atoms, start, end, points, force, fixed))
+    for old in ("xtbscan.log", "xtbopt.log", "xtbopt.xyz", "xtblast.xyz"):
+        try:
+            os.remove(os.path.join(workdir, old))
+        except OSError:
+            pass
+    cmd = [exe, "start.xyz", "--opt", st.level, "--input", "scan.inp", "--chrg", str(charge), "--uhf", str(uhf)]
+    cmd += ["--gfnff"] if method == "GFN-FF" else ["--gfn", "2"]
+    if st.solvent and st.solvent != "none":
+        cmd += ["--alpb", st.solvent]
+    env = dict(os.environ)
+    env.update(OMP_NUM_THREADS=f"{max(1, st.threads)},1", MKL_NUM_THREADS=str(max(1, st.threads)),
+               OMP_STACKSIZE="1G", OMP_MAX_ACTIVE_LEVELS="1")
+    kw = {"creationflags": 0x08000000} if sys.platform.startswith("win") else {}
+    out_path = os.path.join(workdir, "xtb.out")
+    log = os.path.join(workdir, "xtbscan.log")
+    with open(out_path, "w") as out:
+        proc = subprocess.Popen(cmd, cwd=workdir, stdout=out, stderr=subprocess.STDOUT, env=env, **kw)
+        sent = 0
+        while True:
+            rc = proc.poll()
+            if cancel is not None and cancel.is_set():
+                proc.kill()
+                proc.wait()
+                if sent >= 2:              # stopped: keep the points done so far
+                    with open(out_path, "a") as fh2:
+                        fh2.write("\n(Stopped by the user after %d of %d points.)\n" % (sent, int(points)))
+                    return out_path
+                raise Cancelled()
+            if os.path.exists(log):
+                with open(log, errors="replace") as fh:
+                    frames = _parse_multixyz(fh.read(), natoms)
+                while sent < len(frames):
+                    sent += 1
+                    if progress:
+                        progress((sent, int(points), frames[sent - 1][1]))
+            if rc is not None:
+                break
+            time.sleep(0.1)
+    if not os.path.exists(log) or sent < 2:
+        with open(out_path, errors="replace") as fh:
+            tail = "\n".join(l for l in fh.read().splitlines()[-25:] if l.strip())
+        raise RuntimeError(f"xtb scan failed (exit {rc}).\n\n{tail}")
+    return out_path
+
+
 def xtb_optimize(mol: Chem.Mol, conf_id: int, method: str, st: XtbSettings, fixed=None,
                  progress=None, cancel=None, keep_dir=None) -> OptResult:
     """Run `xtb --opt` and stream every optimization step (xtbopt.log) through `progress`."""

@@ -1,0 +1,6 @@
+$constrain
+   force constant=0.5
+   dihedral: 1,2,3,4,auto
+$scan
+   1: -180.0,180.0,13
+$end

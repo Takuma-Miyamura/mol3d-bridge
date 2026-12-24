@@ -169,6 +169,17 @@ packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
 
+## What's new in 1.17.0
+
+- **Relaxed scans with xtb on this PC** – Calculate ▸ Relaxed scan with xtb: select 2, 3 or 4 atoms, choose
+  from / to / points, GFN2-xTB or GFN-FF. Every point is optimized with the bond, angle or dihedral held
+  (xtb `$constrain` + `$scan`); the scan opens in the Calculation panel with the energy plotted against the
+  scanned coordinate. Stop keeps the points done so far. xtb outputs (xtb.out with xtbscan.log or
+  xtbopt.log next to it) can also be opened with File ▸ Open.
+- **TS optimization of a guess with GFN2-xTB** – Calculate ▸ TS optimization of this structure, or path
+  method "No path – optimize a TS guess" in the TS search window: the structure (e.g. the top of a scan)
+  goes straight to pysisyphus TS optimization (RS-I-RFO), Hessian and IRC – no product needed.
+
 ## What's new in 1.16.3
 
 - DMF on Windows: the TS search could stop right after "Initial path: FB-ENM interpolation" with
