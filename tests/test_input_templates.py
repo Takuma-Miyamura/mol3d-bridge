@@ -37,3 +37,12 @@ def test_edits_and_template(tmp_path):
     assert "* xyz 1 3" in d2.text() and d2.title.text() == "phenol"
     d2.reset_route()
     assert "TightSCF" in d2.route.text()
+
+
+def test_job_name_from_title(tmp_path):
+    from mol3d_bridge.input_dialog import InputDialog
+    st = QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat)
+    d = InputDialog(None, _mol("CC=O"), 0, st, "C2H4O")
+    assert d.job_name() == "C2H4O"
+    d.title.setText("3rd-gen C2 TS opt")
+    assert d.job_name() == "3rd-gen_C2_TS_opt"

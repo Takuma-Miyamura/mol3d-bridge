@@ -570,7 +570,7 @@ class InputDialog(QDialog):
 
     def save(self):
         last = self.st.value("lastdir", os.path.expanduser("~"))
-        name = safe_name(getattr(self.parent(), "name_hint", "") or core.formula_and_mass(self.mol)[0]) + self.ext()
+        name = self.job_name() + self.ext()
         flt = "Gaussian input (*.gjf *.com);;All files (*)" if self.program == "Gaussian" else \
             "ORCA input (*.inp);;All files (*)"
         path, _ = QFileDialog.getSaveFileName(self, f"Save {self.program} input", os.path.join(last, name), flt)
@@ -594,11 +594,16 @@ class InputDialog(QDialog):
         with open(path, "w", newline="\n") as fh:
             fh.write(txt)
 
+    def job_name(self):
+        """Job / file name: the Title of this window (else the structure's name, else the formula)."""
+        return safe_name(self.title.text().strip() or getattr(self.parent(), "name_hint", "") or
+                         core.formula_and_mass(self.mol)[0])
+
     def submit(self):
         if self.program != "Gaussian" and self.chk.isChecked():
             return QMessageBox.information(self, "Submit", "Untick '* xyzfile' to submit – the coordinates must "
                                                            "be in the input.")
-        name = safe_name(getattr(self.parent(), "name_hint", "") or core.formula_and_mass(self.mol)[0])
+        name = self.job_name()
         self._remember()
         txt = self.preview.toPlainText()
         if self.program == "Gaussian" and txt == self.text():
@@ -613,7 +618,7 @@ class InputDialog(QDialog):
             return
         items, errors = [], []
         if d.r_conf.isChecked():
-            stem = safe_name(getattr(self.parent(), "name_hint", "") or core.formula_and_mass(self.mol)[0])
+            stem = self.job_name()
             for c in self.mol.GetConformers():
                 nm = f"{stem}_conf{c.GetId() + 1:02d}"
                 try:

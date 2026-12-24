@@ -169,6 +169,12 @@ packaging. Output goes to `dist/`.
 
 **For development:** `pip install -e ".[gui]"` then `mol3d-bridge` (or `python -m mol3d_bridge`).
 
+## What's new in 1.19.2
+
+- **Job names from the Title** – Submit to cluster, Save… and Several structures… (conformers) name the job and
+  its files after the Title field of the Gaussian / ORCA input window (spaces become “_”), no longer the
+  formula. Names with dots are kept whole in the Jobs tab.
+
 ## What's new in 1.19.1
 
 - **Templates keep everything but the structure** – charge, multiplicity, scan atoms and the exact keyword /

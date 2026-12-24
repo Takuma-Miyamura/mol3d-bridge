@@ -1229,7 +1229,7 @@ class JobsPanel(QWidget):
         self.input.setReadOnly(False)
         self.name.setEnabled(True)
         self.input.setPlainText(text)
-        self.name.setText(filename.split(".")[0])
+        self.name.setText(os.path.splitext(filename)[0])
         self.in_place = remote_dir if in_place else None
         if remote_dir:
             self.ed["workdir"].setText(remote_dir)
